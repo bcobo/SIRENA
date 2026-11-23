@@ -2878,15 +2878,18 @@ int smoothDerivative (gsl_vector **invector, int N)
  * FindSecondariesSTC function: This function runs after 'InitialTriggering' to find all events (except the first one) in the first derivative
  *                           of the (low-pass filtered) record using the Single Threshold Crossing detection method.
 *
-* This function scans all values of the derivative (after low-pass filtering the record) until it finds nSamplesUp consecutive values (more than one sample is required * due to noise) above the threshold. To search for additional pulses, it then looks for nSamplesUp consecutive values (also due to noise) below the threshold, and
-* afterwards it starts scanning again.
+* This function scans all values of the derivative (after low-pass filtering the record)
+* until it finds nSamplesUp consecutive values (more than one sample is required due to
+* noise) above the threshold.
+* To search for additional pulses, it then looks for nSamplesDown consecutive values
+* (also due to noise) below the threshold, and afterwards it starts scanning again.
 *
 * Parameters:
 * - maxPulsesPerRecord: Expected maximum number of events per record (used to size GSL variables)('EventListSize')
 * - der: First derivative of the (low-pass filtered) record
 * - adaptativethreshold: Threshold
 * - reconstruct_init: Structure that initializes the reconstruction parameters (pointer and values)
-*                     This function uses 'pulse_length', 'tstartPulse1', 'tstartPulse2' and 'tstartPulse3'
+*                     This function uses 'pulse_length', 'tstartPulse1', 'tstartPulse2', 'samplesUp', 'samplesDown'
 * - tstartFirstEvent: Staring time of the first event of the record (samples) (found by 'InitialTriggering')
 * - numberPulses: Number of detected pulses
 * - tstartgsl: Starting times of detected events (samples)
@@ -3028,7 +3031,7 @@ int FindSecondariesSTC(
                 {
                     cntUp = 0;
                     cntDown++;
-                    if (cntDown == nSamplesDown) // nSamplesUp sample under the threshold in order to look for another pulse
+                    if (cntDown == nSamplesDown) // nSamplesDown sample under the threshold in order to look for another pulse
                     {
                         foundPulse = false;
                         cntDown = 0;

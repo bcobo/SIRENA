@@ -1290,12 +1290,12 @@ Search functions by name at :ref:`genindex`.
 
     This function creates the pulse templates library FITS file, if it does not exist yet. Otherwise, it opens it (to add a new row).
 
-        1) If it exists => Open it and set *appendToLibrary = true*
+        1) If the library exists => Open it and set *appendToLibrary = true*
         
-        2) If it does not exist => Create it and set *appendToLibrary = false*
+        2) If the library does not exist => Create it and set *appendToLibrary = false*
 
             - Write keyword ``EVENTCNT`` = 1 in the *LIBRARY* extension
-            - Write the whole list of input parameters in ``HISTORY`` in the *Primary* extension (by usin 'HDpar_stamp')
+            - Write the whole list of input parameters in ``HISTORY`` in the *Primary* extension (by using 'HDpar_stamp')
             
     **Members/Variables**
             
@@ -6103,6 +6103,10 @@ Search functions by name at :ref:`genindex`.
     int **lastRecord**
 
         Integer to verify whether *record* is the last one (=1) to be read (and thus if library file will be created)
+
+    int **nrecord**
+
+        Current record index (to know the particular record where there is a weird oscillation)
         
     PulsesCollection* **pulsesAll**
 

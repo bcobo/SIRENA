@@ -37,14 +37,16 @@
  * - A11. shiftm
  * - A12. shift_m
  * - A13. weightMatrix
- * - A14. writeLibrary
- * - A15. addFirstRow
- * - A16. readAddSortParams
- * - A17. calculateIntParams
- * - A18. matrix2vector
- * - A19. vector2matrix
- * - A20. convertI2R
- * - A21. obtainRiseFallTimes
+ * - A14. weightMatrixReduced
+ * - A15. eigenVV
+ * - A16. writeLibrary
+ * - A17. addFirstRow
+ * - A18. readAddSortParams
+ * - A19. calculateIntParams
+ * - A20. matrix2vector
+ * - A21. vector2matrix
+ * - A22. convertI2R
+ * - A23. obtainRiseFallTimes
  * - B. runEnergy
  * - BB. th_runEnergy
  * - B1. calculus_optimalFilter
@@ -59,6 +61,7 @@
  * - B10. pulseGrading
  * - B11. calculateEnergy
  * - B12. writeFilterHDU
+ * - B13. center_nonzero_values
  * 
  *******************************************************************************/
 
@@ -77,55 +80,54 @@
 
 /***** SECTION A ************************************************************
  * runDetect: This function is responsible for the detection in SIRENA, record by record.
- *            It is used both for library creation ('opmode'=0) and energy reconstruction ('opmode'=1) runs.
- *            In CALIBRATION mode the purpose is the library creation or appending.
+ *            It is used both for library creation (calibration mode) and energy reconstruction (reconstruction mode) runnings.
  *
  * Conditions:
  * 
- * - If first record and PRODUCTION ('opmode=1') => 'filderLibrary'
- * - If last record and CALIBRATION ('opmode=0') => 'calculateTemplate' and 'writeLibrary'
+ * - If first record and reconstruction mode => 'filderLibrary'
+ * - If last record and calibration mode => 'calculateTemplate' and 'writeLibrary'
  * - If 'reconstruct_init->intermediate'=1 => 'writeTestInfo' and 'writePulses'
- * - If CALIBRATION ('opmode=0') => Find pulses using 'findPulsesCAL'
- * - If PRODUCTION ('opmode=1') => Find pulses 'InitialTriggering' and 'FindSecondaries' or 'FindSecondariesSTC'
+ * - If calibration mode => Find pulses using 'findPulsesCAL'
+ * - If reconstruction mode => Find pulses 'InitialTriggering' and 'FindSecondaries' or 'FindSecondariesSTC'
  *
  * - Declare variables
- * - Create library if necessary, CALIBRATION ('opmode=0') and 'lastRecord'=1 ('createLibrary')
+ * - Create library file if it is necessary: calibration and last record ('createLibrary')
  * - Create intermediate output FITS file if required ('createDetectFile')
- * - (Filter and) differentiate the library 'models' (only for the first record in PRODUCTION 'opmode=1') ('filderLibrary')
+ * - (Filter and) differentiate the 'models' of the library (only for the first record in reconstruction mode) ('filderLibrary')
  * - Store the input record in 'invector' ('loadRecord')
- * - Detect unusual oscillations in some GSFC records and issue a warning (no pulses detected in that record)
+ * - Detect weird oscillations in some GSFC records providing a warning (no pulses detected in that record)
  * - Convert I into R if 'EnergyMethod' = I2R or I2RFITTED ('convertI2R')
  * - Process each record ('procRecord')
  * 	- (Low-pass filter and) differentiate
  * 	- Find pulses
- * 	- Load found pulses data into the input/output 'foundPulses' structure
- * 	- Write test info to intermediate output FITS file if 'reconstruct_init->intermediate'=1 ('writeTestInfo')
- * 	- Write pulses info to intermediate output FITS file if 'reconstruct_init->intermediate'=1 ('writePulses')
+ * 	- Load the found pulses data into the input/output 'foundPulses' structure
+ * 	- Write test info in intermediate output FITS file if 'reconstruct_init->intermediate'=1 ('writeTestInfo')
+ * 	- Write pulses info in intermediate output FITS file if 'reconstruct_init->intermediate'=1 ('writePulses')
  * - From this point forward, I2R and I2RFITTED are completely equivalent to OPTFILT
- * - If last record in CALIBRATION ('opmode'=0):
+ * - If last record in calibration mode run:
  * 	- 'calculateTemplate' (and 'weightMatrix')
  * 	- 'writeLibrary'
  * - If last record and PCA
- *  - To avoid restrictions when providing (*reconstruct_init)->energyPCAx
+ *  - In order to not have restrictions when providing (*reconstruct_init)->energyPCAx
  * 	- Covariance data
  * 	- Eigenvalues and eigenvectors
  * 	- RSxN (S=2)
  * 	- AE straight line: Pto0(x,y) and Pto10(x,y)
- *  - Calculate the rotation angle
- *  - Apply rotation
- *  - Generate histograms of the two clusters (two energies)
- *  - Compute conversion factor from arbitrary unit to eV
- *  - Calculate energy
- * - Close intermediate output FITS file if necessary
+ *  - Calculus of the rotation angle
+ *  - Rotation
+ *  - Histograms of the two clusters (two energies)
+ *  - Conversion factor from arbitrary unit to eV
+ *  - Energy calculation
+ * - Close intermediate output FITS file if it is necessary
  * - Free allocated GSL vectors
  *
  * Parameters:
- * - record: Member of 'TesRecord' structure containing the input record
- * - trig_reclength: Record size (to handle threading and input files with different 'ADC' lengths but the same record size)
- * - lastRecord: Integer indicating whether this is the last record (=1) to be read (to determine if the library file will be created or appended to)
- * - nrecord: Current record index (to identify the record with unusual oscillations)
- * - pulsesAll: Member of 'PulsesCollection' structure to store all pulses used for library creation. Re-populated after each processed record
- * - reconstruct_init: Member of 'ReconstructInitSIRENA' structure that initializes reconstruction parameters (pointer and values)
+ * - record: Member of 'TesRecord' structure that contains the input record
+ * - trig_reclength: Record size (just in case threading and input files with different 'ADC' lengths but the same record size indeed)
+ * - lastRecord: Integer to verify whether 'record' is the last one (=1) to be read (and thus if library file will be created)
+ * - nrecord: Current record index (to know the particular record where there is a weird oscillation)
+ * - pulsesAll: Member of 'PulsesCollection' structure to successively store all the pulses used to create the library. Re-populated after each processed record
+ * - reconstruct_init: Member of 'ReconstructInitSIRENA' structure to initialize the reconstruction parameters (pointer and values)
  * - pulsesInRecord: Member of 'PulsesCollection' structure to store all pulses found in the input record
  ******************************************************************************/
 void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecord, PulsesCollection *pulsesAll, ReconstructInitSIRENA** reconstruct_init, PulsesCollection** pulsesInRecord)
@@ -152,8 +154,6 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
     // It is not necessary to check the allocation because 'record->trigger_size'='eventsz' has been checked previously
     gsl_vector *invector = gsl_vector_alloc(eventsz);	// Record
 
-    double threshold;
-    
     if (isNumber((*reconstruct_init)->tstartPulse1))
     {
         if ((atoi((*reconstruct_init)->tstartPulse1) != 0) && ((atoi((*reconstruct_init)->tstartPulse1) > (int)(record->trigger_size)) || ((*reconstruct_init)->tstartPulse2 > (int)(record->trigger_size)) || ((*reconstruct_init)->tstartPulse3 > (int)(record->trigger_size))))
@@ -163,7 +163,7 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
         }
     }
     
-    // Create library if it is necessary
+    // Create library file if it is necessary: calibration and last record
     if (((*reconstruct_init)->opmode == 0) && (lastRecord == 1))
     {
         if (createLibrary(*reconstruct_init, &appendToLibrary, &inLibObject))
@@ -183,7 +183,7 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
         }
     }
     
-    //(Filter and) differentiate the 'models' of the library (only for the first record in PRODUCTION 'opmode=1') ('filderLibrary')
+    //(Filter and) differentiate the 'models' of the library (only for the first record in reconstruction mode) ('filderLibrary')
     if ((*reconstruct_init)->opmode == 1)
     {
         if (filderLibrary(reconstruct_init,1/record->delta_t, (*reconstruct_init)->windowSize, (*reconstruct_init)->offset))
@@ -215,7 +215,7 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
     gsl_vector *invectorOriginal = gsl_vector_alloc(invector->size);
     gsl_vector_memcpy(invectorOriginal,invector);
 
-    // Detect weird oscillations in some GSFC records
+    // Detect weird oscillations in some GSFC records providing a warning (no pulses detected in that record)
     double meanTEST=0;
     double sgTEST=0;
     if (findMeanSigma (invector, &meanTEST, &sgTEST))
@@ -272,33 +272,28 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
 
     log_trace("Detecting...");
     // Process each record
-    threshold = (*reconstruct_init)->threshold;
-    if (threshold == -999.0)
+    if ((*reconstruct_init)->threshold == -999.0)
     {
         if ((*reconstruct_init)->opmode == 0)
         {
-            threshold = (*reconstruct_init)->nSgms*(*reconstruct_init)->noise_spectrum->noiseStd;
+            (*reconstruct_init)->threshold = (*reconstruct_init)->nSgms*(*reconstruct_init)->noise_spectrum->noiseStd;
         }
         else
         {
-            //cout<<"(*reconstruct_init)->nSgms: "<<(*reconstruct_init)->nSgms<<endl;
-            //cout<<"(*reconstruct_init)->library_collection->sigma: "<<(*reconstruct_init)->library_collection->sigma<<endl;
-            threshold = (*reconstruct_init)->nSgms*(*reconstruct_init)->library_collection->sigma;
+            (*reconstruct_init)->threshold = (*reconstruct_init)->nSgms*(*reconstruct_init)->library_collection->sigma;
         }
     }
     gsl_vector *phid = gsl_vector_alloc(record->phid_list->size);
     gsl_vector_set_all(phid,-999.0);
-    //cout<<"PHID: "<<endl;
     for (int i=0;i<(int)(phid->size);i++)
     {
-        //if (record->phid_list->phid_array[i] != 0)  cout<<record->phid_list->phid_array[i]<<endl;
         gsl_vector_set(phid,i,record->phid_list->phid_array[i]);
     }
 
     if (pulsesAll->ndetpulses == 0)
-        procRecord(reconstruct_init, tstartRecord, 1/record->delta_t, dtcObject, invector, threshold, (*reconstruct_init)->windowSize, (*reconstruct_init)->offset, *pulsesInRecord, pulsesAll->ndetpulses, record->pixid, phid, oscillations, nrecord, -999);
+        procRecord(reconstruct_init, tstartRecord, 1/record->delta_t, dtcObject, invector, *pulsesInRecord, pulsesAll->ndetpulses, record->pixid, phid, oscillations, nrecord, -999);
     else
-        procRecord(reconstruct_init, tstartRecord, 1/record->delta_t, dtcObject, invector, threshold, (*reconstruct_init)->windowSize, (*reconstruct_init)->offset, *pulsesInRecord, pulsesAll->ndetpulses, record->pixid, phid, oscillations, nrecord, pulsesAll->pulses_detected[pulsesAll->ndetpulses-1].Tstart);
+        procRecord(reconstruct_init, tstartRecord, 1/record->delta_t, dtcObject, invector, *pulsesInRecord, pulsesAll->ndetpulses, record->pixid, phid, oscillations, nrecord, pulsesAll->pulses_detected[pulsesAll->ndetpulses-1].Tstart);
 
     if (invectorOriginal != NULL) {gsl_vector_free(invectorOriginal); invectorOriginal = 0;}
     if (phid != NULL) {gsl_vector_free(phid); phid = 0;}
@@ -831,7 +826,7 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
 
 /***** SECTION AA ************************************************************
  * th_runDetect: This function is responsible for detection in SIRENA (replacing `runDetect`) when the **THREADING** execution option is selected (currently
- *               hardcoded). It is used for both library creation and energy reconstruction runs.
+ *               hardcoded). It is used both for library creation (calibration mode) and energy reconstruction (reconstruction mode) runnings.
  *****************************************************************************/
 std::mutex library_mut;
 std::mutex fits_file_mut;
@@ -856,8 +851,6 @@ void th_runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nre
     //'record->trigger_size'='eventsz' has been checked previously
     gsl_vector *invector = gsl_vector_alloc(eventsz);    // Record
 
-    double threshold;
-    
     if (isNumber((*reconstruct_init)->tstartPulse1))
     {
         if ((atoi((*reconstruct_init)->tstartPulse1) != 0) && ((atoi((*reconstruct_init)->tstartPulse1) > (int)(record->trigger_size)) || ((*reconstruct_init)->tstartPulse2 > (int)(record->trigger_size)) || ((*reconstruct_init)->tstartPulse3 > (int)(record->trigger_size))))
@@ -995,16 +988,15 @@ void th_runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nre
     
     // Process each record
     // thread safe
-    threshold = (*reconstruct_init)->threshold;
-    if (threshold == -999.0)
+    if ((*reconstruct_init)->threshold == -999.0)
     {
-        threshold = (*reconstruct_init)->nSgms*(*reconstruct_init)->library_collection->sigma;
+        (*reconstruct_init)->threshold = (*reconstruct_init)->nSgms*(*reconstruct_init)->library_collection->sigma;
     }
     gsl_vector *phid = gsl_vector_alloc(record->phid_list->size);
     gsl_vector_set_all(phid,-999.0);
     for (int i=0;i<(int)(phid->size);i++)  gsl_vector_set(phid,i,record->phid_list->phid_array[i]);
     if (procRecord(reconstruct_init, tstartRecord, 1/record->delta_t, dtcObject, 
-        invector, threshold, (*reconstruct_init)->windowSize, (*reconstruct_init)->offset, *pulsesInRecord, pulsesAll->ndetpulses,record->pixid,phid, oscillations, nrecord, pulsesAll->pulses_detected[pulsesAll->ndetpulses-1].Tstart))
+        invector, *pulsesInRecord, pulsesAll->ndetpulses,record->pixid,phid, oscillations, nrecord, pulsesAll->pulses_detected[pulsesAll->ndetpulses-1].Tstart))
     {
         message = "Cannot run routine procRecord for record processing";
         EP_EXIT_ERROR(message,EPFAIL);
@@ -1499,22 +1491,23 @@ void th_runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nre
 
 
 /***** SECTION A1 ************************************************************
- * createLibrary: This function creates the calibration library FITS file if it does not already exist.
- *                If it exists, the function opens it to add a new row.
+ * createLibrary: This function creates the pulse templates library FITS file,
+ *                if it does not exist yet.
+ *                Otherwise, it opens it to add a new row.
  *
- * - If the file exists:
+ * - If the library exists:
  *      - Open it and set 'appendToLibrary' = true
- * - If the file does not exist:
+ * - If the library does not exist:
  *      - Create it and set 'appendToLibrary' = false
  * 	        - Write keyword 'EVENTCNT'=1 in the LIBRARY HDU
- * 	        - Record all input parameters in the "HISTORY" of the Primary HDU (using the 'HDpar_stamp' function)
+ * 	        - Write the whole list of input parameters in "HISTORY" in the Primary HDU (using the 'HDpar_stamp' function)
  * 
  * Parameters:
  * - reconstruct_init: Member of 'ReconstructInitSIRENA' structure that contains the reconstruction parameters (pointers and values)
  *                     In particular, this function uses parameters to call the library ('library_file') and to write input parameters
  *                     info in the Primary HDU of the library file
  * - appendToLibrary: Boolean flag used by 'writeLibrary'
- * - inLibObject: Object containing information about the library FITS file (also used by 'writeLibrary')
+ * - inLibObject: Object which contains information of the library FITS file (used also by 'writeLibrary')
  ****************************************************************************/
 int createLibrary(ReconstructInitSIRENA* reconstruct_init, bool *appendToLibrary, fitsfile **inLibObject)
 {
@@ -2094,9 +2087,6 @@ int loadRecord(TesRecord* record, double *time_record, gsl_vector **adc_double)
  * - samprate: Sampling rate (used for low-pass filtering)
  * - dtcObject: Object containing information of the intermediate FITS file (written when 'intermediate'=1)
  * - record: GSL vector containing the signal values of the input record
- * - threshold: Threshold applied to the derivative for pulse detection
- * - windowSize: Window size used to compute the averaged derivative
- * - offset: Window offset used to compute the averaged derivative
  * - foundPulses: Input/output structure used to store the detected pulse information
  * - num_previousDetectedPulses: Number of previous detected pulses (tused to index tstartPulse1_i
  *                               when tstartPulse1 corresponds to a filename)
@@ -2107,8 +2097,8 @@ int loadRecord(TesRecord* record, double *time_record, gsl_vector **adc_double)
  * - tstartPrevPulse: Start time of the previous pulse (i.e., the last pulse of the previous record) (seconds)
  ****************************************************************************/
 int procRecord(ReconstructInitSIRENA** reconstruct_init, double tstartRecord, double samprate, fitsfile *dtcObject, gsl_vector *record,
-double threshold, int windowSize, int offset, PulsesCollection *foundPulses, long num_previousDetectedPulses, int pixid, gsl_vector *phid, int oscillations,
-int nrecord, double tstartPrevPulse)
+               PulsesCollection *foundPulses, long num_previousDetectedPulses, int pixid, gsl_vector *phid, int oscillations,
+               int nrecord, double tstartPrevPulse)
 {
     int status = EPOK;
     string message = "";
@@ -2116,7 +2106,7 @@ int nrecord, double tstartPrevPulse)
     
     // Declare and initialize variables
     int numPulses = 0;
-    //cout<<"threshold(procRecord):"<<threshold<<endl;
+    //cout<<"threshold(procRecord):"<<(*reconstruct_init)->threshold<<endl;
 
     double stopCriteriaMKC = 1.0;	// Used in medianKappaClipping
     // Given in %
@@ -2227,7 +2217,7 @@ int nrecord, double tstartPrevPulse)
     for (int kkk=3495;kkk<3505;kkk++)
         cout<<kkk+1<<" "<<gsl_vector_get(recordRaw,kkk+1)<<" "<<gsl_vector_get(recordDerivative,kkk+1)<<" "<<gsl_vector_get(record,kkk+1)<<endl;*/
 
-    if (derivativeProcess(&record,windowSize,offset,modeDerivative))
+    if (derivativeProcess(&record,(*reconstruct_init)->windowSize,(*reconstruct_init)->offset,modeDerivative))
     {
         message = "Cannot run routine derivativeProcess";
         EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
@@ -2267,7 +2257,7 @@ int nrecord, double tstartPrevPulse)
                 if (InitialTriggering (recordDERIVATIVE, nSgms,
                     scaleFactor, samprate, stopCriteriaMKC, kappaMKC,
                     &triggerCondition, &tstartFirstEvent, &flagTruncated,
-                    threshold))
+                    (*reconstruct_init)->threshold))
                 {
                     message = "Cannot run routine InitialTriggering";
                     EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
@@ -2275,7 +2265,7 @@ int nrecord, double tstartPrevPulse)
 
                 if (strcmp((*reconstruct_init)->detectionMode,"STC") == 0)
                 {
-                    if (FindSecondariesSTC ((*reconstruct_init)->maxPulsesPerRecord, recordDERIVATIVE, threshold, (*reconstruct_init), tstartFirstEvent, &numPulses, &tstartgsl, &qualitygsl, &maxDERgsl, &samp1DERgsl))
+                    if (FindSecondariesSTC ((*reconstruct_init)->maxPulsesPerRecord, recordDERIVATIVE, (*reconstruct_init)->threshold, (*reconstruct_init), tstartFirstEvent, &numPulses, &tstartgsl, &qualitygsl, &maxDERgsl, &samp1DERgsl))
                     {
                         message = "Cannot run FindSecondariesSTC";
                         EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
@@ -2284,11 +2274,9 @@ int nrecord, double tstartPrevPulse)
                 else if (strcmp((*reconstruct_init)->detectionMode,"AD") == 0)
                 {   
                     if (FindSecondaries ((*reconstruct_init)->maxPulsesPerRecord,
-                        //recordDERIVATIVE, threshold,sigmaout,
-                        recordDERIVATIVE, threshold, samprate,
-                        (*reconstruct_init),
-                                        tstartFirstEvent,
-                                        &numPulses,&tstartgsl,&qualitygsl, &maxDERgsl,&samp1DERgsl,&lagsgsl))
+                        recordDERIVATIVE, (*reconstruct_init)->threshold, samprate,
+                        (*reconstruct_init), tstartFirstEvent,
+                        &numPulses,&tstartgsl,&qualitygsl, &maxDERgsl,&samp1DERgsl,&lagsgsl))
                     {
                         message = "Cannot run routine FindSecondaries";
                         EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
@@ -2298,25 +2286,23 @@ int nrecord, double tstartPrevPulse)
         }
         else if ((*reconstruct_init)->opmode == 0)	// In CALIBRATION mode
         {
-            if (findPulsesCAL (recordNOTFILTERED, recordDERIVATIVE, &tstartgsl, &qualitygsl, &pulseHeightsgsl, &maxDERgsl, &numPulses, threshold, scaleFactor, samprate, samplesUp, nSgms, Lb, Lrs, (*reconstruct_init),stopCriteriaMKC, kappaMKC))
+            if (findPulsesCAL (recordNOTFILTERED, recordDERIVATIVE, &tstartgsl, &qualitygsl, &pulseHeightsgsl, &maxDERgsl, &numPulses, (*reconstruct_init)->threshold, scaleFactor, samprate, samplesUp, nSgms, Lb, Lrs, (*reconstruct_init),stopCriteriaMKC, kappaMKC))
             {
                 message = "Cannot run routine findPulsesCAL";
                 EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
             }
         }
-        (*reconstruct_init)->threshold = threshold;
     }
     else // There are weird oscillations in the record => No processed 
     {
         numPulses = 0;
-        (*reconstruct_init)->threshold = -999.0;
     }
     log_debug("procRecord: After finding pulses");
     
     // Write test info
     if ((*reconstruct_init)->intermediate == 1)
     {
-        if (writeTestInfo((*reconstruct_init), recordDERIVATIVEOriginal, threshold, dtcObject))
+        if (writeTestInfo((*reconstruct_init), recordDERIVATIVEOriginal, (*reconstruct_init)->threshold, dtcObject))
         {
             message = "Cannot run routine writeTestInfo";
             EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
@@ -2674,12 +2660,6 @@ int nrecord, double tstartPrevPulse)
             foundPulses->pulses_detected[i].bsln = gsl_vector_get(Bgsl,i);
         }
         foundPulses->pulses_detected[i].rmsbsln = gsl_vector_get(rmsBgsl,i);
-        //cout<<"gsl_vector_get(tstartgsl,i): "<<gsl_vector_get(tstartgsl,i)<<endl;
-        //cout<<"samprate: "<<samprate<<endl;
-        //cout<<"tstartRecord: "<<tstartRecord<<endl;
-        //cout<<"gsl_vector_get(tstartgsl,i)/samprate+tstartRecord: "<<gsl_vector_get(tstartgsl,i)/samprate+tstartRecord<<endl;
-        //cout<<"foundPulses->pulses_detected[i].Tstart: "<<foundPulses->pulses_detected[i].Tstart<<endl;
-        //cout<<gsl_vector_get(tstartgsl,i)<<endl;
         log_debug("tstart(samples)= %f", gsl_vector_get(tstartgsl,i));
         log_debug("tstartRecord(seconds)= %.12f", tstartRecord);
         log_debug("tstart(seconds)(absoluto)= %.12f", foundPulses->pulses_detected[i].Tstart);
@@ -3808,7 +3788,7 @@ int weightMatrix (ReconstructInitSIRENA *reconstruct_init, bool saturatedPulses,
 /*xxxx end of SECTION A13 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION Axx ************************************************************
+/***** SECTION A14 ************************************************************
  * weightMatrixReduced function: This function calculates the weight matrix by using the non piled-up pulses found in all the records which have been transformed
  *                               according to a reduced set of eigenvectors.
  *
@@ -3929,10 +3909,10 @@ int weightMatrixReduced (ReconstructInitSIRENA *reconstruct_init, bool saturated
     
     return (EPOK);
 }
-/*xxxx end of SECTION Axx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A14 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION Axx ************************************************************
+/***** SECTION A15 ************************************************************
  * eigenVV function: This funcion provides the principal eigenvectors and eigenvalues of the input matrix (at the moment, the first two eigenvalues and eigenvectors).
  *                   The eigenvalues and eigenvectors are sorted in descending order and only the principal components are provided.
  * 
@@ -4031,10 +4011,10 @@ int eigenVV (gsl_matrix *matrixin, gsl_matrix **eigenvectors, gsl_vector **eigen
     
     return (EPOK);  
 }
-/*xxxx end of SECTION Axx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A15 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A14 ************************************************************
+/***** SECTION A16 ************************************************************
  * writeLibrary function: This function writes the library (reordering it if necessary and calculating intermediate parameters).
  *
  * - Adds a new row to the library if appendToLibrary == 'true' ('readAddSortParams')
@@ -4316,10 +4296,10 @@ int writeLibrary(ReconstructInitSIRENA **reconstruct_init, double samprate, doub
     
     return (EPOK);
 }
-/*xxxx end of SECTION A14 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A16 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A15 ************************************************************
+/***** SECTION A17 ************************************************************
  * addFirstRow function: This function writes the first row of the library (without intermediate AB-related values, since at least two rows?energies?are required in the library).
  * It also writes the FIXFILTT and FIXFILTF HDUs containing the optimal filters in the time and frequency domains with fixed lengths (base-2 values), and the PRCLOFWN HDU with the pre-calculated values for optimal filtering and OFNoise=WEIGHTN
  *
@@ -4859,10 +4839,10 @@ int addFirstRow(ReconstructInitSIRENA *reconstruct_init, fitsfile **inLibObject,
     
     return (EPOK);
 }
-/*xxxx end of SECTION A15 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A17 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A16 ************************************************************
+/***** SECTION A18 ************************************************************
  * readAddSortParams function: This function reads the library data, adds new data (a new row) and sorts the data in ascending energy order.
  * 
  * - Declare variables
@@ -6186,10 +6166,10 @@ int readAddSortParams(ReconstructInitSIRENA *reconstruct_init,fitsfile **inLibOb
     
     return (EPOK);
 }
-/*xxxx end of SECTION A16 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A18 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A17 ************************************************************
+/***** SECTION A19 ************************************************************
  * calculateIntParams function: This function calculates intermediate scalars, vectors, and matrices (WAB, TV, tE, XM, YV, ZV, rE, DAB and SAB) used in
  *                              the interpolation and covariance methods. It is used in 'readAddSortParams'.
  *
@@ -6612,10 +6592,10 @@ int calculateIntParams(ReconstructInitSIRENA *reconstruct_init, int indexa, int 
     
     return (EPOK);
 }
-/*xxxx end of SECTION A17 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A19 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A18 ************************************************************
+/***** SECTION A20 ************************************************************
  * matrix2vector function: This function converts an input square matrix [nxn] into an output vector of length n^2.
  *                         It stores the first row of the matrix (n elements) in the first n elements of the vector
  *                         (indices 0 to n-1), the second row in elements n to 2n-1, and continues similarly for all rows.
@@ -6657,10 +6637,10 @@ int matrix2vector (gsl_matrix *matrixin, gsl_vector **vectorout)
     
     return (EPOK);
 }
-/*xxxx end of SECTION A18 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A20 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A19 ************************************************************
+/***** SECTION A21 ************************************************************
  * vector2matrix function: This function converts an input vector of length n^2 into an output square matrix [n x n].
  *                         It places the first n elements of the vector into the first row of the matrix,
  *                         the next n elements (from n to 2n-1) into the second row, and so on.
@@ -6684,10 +6664,10 @@ int vector2matrix (gsl_vector *vectorin, gsl_matrix **matrixout)
     
     return (EPOK);
 }
-/*xxxx end of SECTION A19 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A21 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A20 ************************************************************
+/***** SECTION A22 ************************************************************
  * convertI2R: This funcion converts the current space into a quasi-resistance space.
  *             The 'invector', which is initially filled with currents, will be filled here with resistances at the output.
  * 
@@ -6900,10 +6880,10 @@ int convertI2R (char* EnergyMethod,double Ibias, double Imin, double Imax, doubl
     
     return(EPOK);
 }
-/*xxxx end of SECTION A20 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A22 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
-/***** SECTION A21 ************************************************************
+/***** SECTION A23 ************************************************************
  * obtainRiseFallTimes: This function estimates the rise and fall times of the detected pulses in a record.
  * 
  * Steps:
@@ -7029,7 +7009,7 @@ int obtainRiseFallTimes (gsl_vector *recordNOTFILTERED, double samprate, gsl_vec
     
     return(EPOK);
 }
-/*xxxx end of SECTION A21 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+/*xxxx end of SECTION A23 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 
 /***** SECTION B ************************************************************
@@ -7283,46 +7263,6 @@ void runEnergy(TesRecord* record, int lastRecord, int nrecord, int trig_reclengt
     for (int i=0; i<(*pulsesInRecord)->ndetpulses ;i++)
     {
         log_debug("Pulse................................................ %d",i+1);
-        //cout<<"Pulse................................................"<<i+1<<endl;
-
-
-        /*// Por ejemplo, mirar solo el pulso 17
-        //if (i == 17)
-        //{
-            cout<<"=== PULSO "<<i<<" ==="<<endl;
-            double prevDist= -999;
-            double nextDist=-999;
-
-            if (i > 0)
-            {
-                cout<<"Tstart anterior = "<<(*pulsesInRecord)->pulses_detected[i-1].Tstart<<" "<<(*pulsesInRecord)->pulses_detected[i-1].TstartSamples<<" "<<(*pulsesInRecord)->pulses_detected[i-1].Tstart_wo_Parabola<<endl;
-                prevDist=
-                (*pulsesInRecord)->pulses_detected[i].TstartSamples -
-                (*pulsesInRecord)->pulses_detected[i-1].TstartSamples;
-            }
-            else
-            {
-                cout<<"No hay pulso anterior"<<endl;
-            }
-
-            cout<<"Tstart actual = "<<(*pulsesInRecord)->pulses_detected[i].Tstart<<" "<<(*pulsesInRecord)->pulses_detected[i].TstartSamples<<" "<<(*pulsesInRecord)->pulses_detected[i].Tstart_wo_Parabola<<endl;
-
-            if (i < (*pulsesInRecord)->ndetpulses - 1)
-            {
-                cout<<"Tstart posterior = "<<(*pulsesInRecord)->pulses_detected[i+1].Tstart<<" "<<(*pulsesInRecord)->pulses_detected[i+1].TstartSamples<<" "<<(*pulsesInRecord)->pulses_detected[i+1].Tstart_wo_Parabola<<endl;
-                nextDist =
-                (*pulsesInRecord)->pulses_detected[i+1].TstartSamples -
-                (*pulsesInRecord)->pulses_detected[i].TstartSamples;
-            }
-            else
-            {
-                cout<<"No hay pulso posterior"<<endl;
-            }
-
-            cout<<"Distancia al anterior = "<<prevDist<<" samples"<<endl;
-            cout<<"Distancia al posterior = "<<nextDist<<" samples"<<endl;
-
-        //}*/
 
         numlags2 = floor(numlags/2); // numlags must be odd
 
@@ -7548,11 +7488,6 @@ void runEnergy(TesRecord* record, int lastRecord, int nrecord, int trig_reclengt
                             str.clear();
                             EP_EXIT_ERROR(message,EPFAIL);
                         }
-                        /*cout<<"tstartSamplesRecordStartDOUBLE: "<<tstartSamplesRecordStartDOUBLE<<endl;
-                        cout<<"preBuffer_value: "<<preBuffer_value<<endl;
-                        cout<<"Trozo de record desde "<<tstartSamplesRecordStartDOUBLE-preBuffer_value<<" con "<<resize_mfNEW<<" muestras"<<endl;
-                        for (int kkk=0;kkk<recordAux->size;kkk++)
-                            cout<<"recordAux "<<kkk<<" "<<gsl_vector_get(recordAux,kkk)<<endl;*/
                         temp = gsl_vector_subvector(recordAux,tstartSamplesRecordStartDOUBLE-preBuffer_value,resize_mfNEW);
 
                         if (gsl_vector_memcpy(pulseToCalculateEnergy, &temp.vector) != 0)
@@ -7563,8 +7498,6 @@ void runEnergy(TesRecord* record, int lastRecord, int nrecord, int trig_reclengt
                             str.clear();
                             EP_EXIT_ERROR(message,EPFAIL);
                         }
-                        /*for (int kkk=0;kkk<pulseToCalculateEnergy->size;kkk++)
-                            cout<<"pulseToCalculateEnergy "<<kkk<<" "<<gsl_vector_get(pulseToCalculateEnergy,kkk)<<endl;*/
                         log_debug("bslnEachPulse: %f",(*pulsesInRecord)->pulses_detected[i].bsln);
 
                         if (((runF0orB0val == 1) || (runF0orB0val == 2)) && ((runEMethod == 0) || (runEMethod == 3)))
@@ -7977,13 +7910,7 @@ void runEnergy(TesRecord* record, int lastRecord, int nrecord, int trig_reclengt
                         // If using lags, it is necessary to modify the tstart of the pulse
                         if (((strcmp((*reconstruct_init)->EnergyMethod,"OPTFILT") == 0) || (strcmp((*reconstruct_init)->EnergyMethod,"0PAD") == 0)) && tstartNewDev != -999.0)
                         {
-                            //cout<<"record->delta_t: "<<record->delta_t<<endl;
-                            //cout<<"(*pulsesInRecord)->pulses_detected[i].Tstart: "<<(*pulsesInRecord)->pulses_detected[i].Tstart<<endl;
-                            //cout<<"tstartNewDev: "<<tstartNewDev<<endl;
-                            //cout<<"lagsShift: "<<lagsShift<<endl;
-                            //(*pulsesInRecord)->pulses_detected[i].Tstart = (*pulsesInRecord)->pulses_detected[i].Tstart + (tstartNewDev+lagsShift)*record->delta_t; // In seconds
                             (*pulsesInRecord)->pulses_detected[i].Tstart = (*pulsesInRecord)->pulses_detected[i].Tstart + tstartNewDev*record->delta_t; // In seconds
-                            //cout<<"(*pulsesInRecord)->pulses_detected[i].Tstart: "<<(*pulsesInRecord)->pulses_detected[i].Tstart<<endl;
                         }
                         log_debug("Tstart: %.13f",(*pulsesInRecord)->pulses_detected[i].Tstart);
 
@@ -8064,25 +7991,16 @@ void runEnergy(TesRecord* record, int lastRecord, int nrecord, int trig_reclengt
                     //    (*pulsesInRecord)->pulses_detected[i].grading = -2; // Pile-up
                     //else
                         (*pulsesInRecord)->pulses_detected[i].grading = pulseGrade;
-                    //cout<<"(*pulsesInRecord)->pulses_detected[i].lagsShift: "<<(*pulsesInRecord)->pulses_detected[i].lagsShift<<endl;
-                    //cout<<"0AVG4SD: "<<(*pulsesInRecord)->pulses_detected[i].avg_4samplesDerivative<<endl;
                     if (((*pulsesInRecord)->pulses_detected[i].lagsShift) != 0)
                     {
-                        //cout<<"tstartSamplesRecord: "<<tstartSamplesRecord<<endl;
                         size_t start = (tstartSamplesRecordStartDOUBLE >= 100) ?
                                         tstartSamplesRecordStartDOUBLE - 100 : 0;
                         size_t end = tstartSamplesRecordStartDOUBLE + 15;
                         size_t startPulse_pulseToCalculateAVG4SD = tstartSamplesRecord - start;
-                        //cout<<"tstartSamplesRecordStartDOUBLE: "<<tstartSamplesRecordStartDOUBLE<<endl;
-                        //cout<<"start: "<<start<<endl;
-                        //cout<<"end: "<<end<<endl;
-                        //cout<<"startPulse_pulseToCalculateAVG4SD: "<<startPulse_pulseToCalculateAVG4SD<<endl;
                         if (end > recordAux->size)  end = recordAux->size;
                         gsl_vector_view temp = gsl_vector_subvector(recordAux,start,end-start);
                         gsl_vector *pulseToCalculateAVG4SD = gsl_vector_alloc(end-start);
                         gsl_vector_memcpy(pulseToCalculateAVG4SD, &temp.vector);
-                        //cout<<"pulseToCalculateAVG4SD->size: "<<pulseToCalculateAVG4SD->size<<endl;
-                        //cout<<gsl_vector_get(pulseToCalculateAVG4SD,startPulse_pulseToCalculateAVG4SD)<<" "<<gsl_vector_get(pulseToCalculateAVG4SD,1+startPulse_pulseToCalculateAVG4SD)<<" "<<gsl_vector_get(pulseToCalculateAVG4SD,2+startPulse_pulseToCalculateAVG4SD)<<" "<<gsl_vector_get(pulseToCalculateAVG4SD,3+startPulse_pulseToCalculateAVG4SD)<<endl;
 
                         derivativeProcess(&pulseToCalculateAVG4SD,(*reconstruct_init)->windowSize,(*reconstruct_init)->offset,modeDerivative);
                         int starting_idx = (int) startPulse_pulseToCalculateAVG4SD + (*pulsesInRecord)->pulses_detected[i].lagsShift;
@@ -8098,11 +8016,8 @@ void runEnergy(TesRecord* record, int lastRecord, int nrecord, int trig_reclengt
                         }
                         else
                         {
-                            //cout<<gsl_vector_get(pulseToCalculateAVG4SD,starting_idx)<<" "<<gsl_vector_get(pulseToCalculateAVG4SD,1+starting_idx)<<" "<<gsl_vector_get(pulseToCalculateAVG4SD,2+starting_idx)<<" "<<gsl_vector_get(pulseToCalculateAVG4SD,3+starting_idx)<<endl;
-
                             (*pulsesInRecord)->pulses_detected[i].avg_4samplesDerivative = (gsl_vector_get(pulseToCalculateAVG4SD,starting_idx)+gsl_vector_get(pulseToCalculateAVG4SD,1+starting_idx)+gsl_vector_get(pulseToCalculateAVG4SD,2+starting_idx)+gsl_vector_get(pulseToCalculateAVG4SD,3+starting_idx))/4.0;
                         }
-                        //cout<<"+1AVG4SD: "<<(*pulsesInRecord)->pulses_detected[i].avg_4samplesDerivative<<endl;
                         gsl_vector_free(pulseToCalculateAVG4SD); pulseToCalculateAVG4SD = 0;
                     }
                     gsl_vector_free(pulseToCalculateEnergy); pulseToCalculateEnergy = 0;
@@ -11080,7 +10995,6 @@ int calculateEnergy (gsl_vector *pulse, gsl_vector *filter, gsl_vector_complex *
     
     if (((int)(pulse->size) <= numlags) && ((strcmp(reconstruct_init->EnergyMethod,"OPTFILT") == 0) || (strcmp(reconstruct_init->EnergyMethod,"0PAD") == 0)) && (strcmp(reconstruct_init->OFNoise,"NSD") == 0))
     {
-        //*calculatedEnergy = -1.0;
         *calculatedEnergy = -999.0;
     }
     else
@@ -12448,10 +12362,13 @@ int writeFilterHDU(ReconstructInitSIRENA **reconstruct_init, int pulse_index, do
 }
 /*xxxx end of SECTION B12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
+/***** SECTION B13 ************************************************************
+void center_nonzero_values(gsl_vector *pulse)
+******************************************************************************/
 void center_nonzero_values(gsl_vector *pulse)
 {
     const double EPS = 1e-12;
-    // 1. Calcular la media de los valores no nulos
+    // 1. Calculate the mean of the non-zero values
     double sum = 0.0;
     int count = 0;
     for (size_t i = 0; i < pulse->size; i++)
@@ -12459,15 +12376,13 @@ void center_nonzero_values(gsl_vector *pulse)
         double v = gsl_vector_get(pulse, i);
         if (std::fabs(v) > EPS)
         {
-            // valor "no cero"
+            // Consider the value as non-zero
             sum += v; count++;
-
         }
-
     }
-    if (count == 0) return; // nada que centrar
+    if (count == 0) return; // Nothing to center
     double mean_nonzero = sum / count;
-    // 2. Restar la media solo a los valores no nulos
+    // 2. Subtract the mean only from the non-zero values
     for (size_t i = 0; i < pulse->size; i++)
     {
         double v = gsl_vector_get(pulse, i);
@@ -12476,9 +12391,9 @@ void center_nonzero_values(gsl_vector *pulse)
             gsl_vector_set(pulse, i, v - mean_nonzero);
         }
     }
-    //std::cout << "Media de la parte útil = " << mean_nonzero << std::endl;
+    //std::cout << "Mean of the non-zero values = " << mean_nonzero << std::endl;
 }
-
+/*xxxx end of SECTION B13 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
 
 /*double computeEnergy_lag(int lag, std::map<int,double>& energy_cache)
 {

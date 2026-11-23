@@ -1112,7 +1112,7 @@ double start_time,double delta_t,int* const status){
 	int dummy_grading = 0;
 	for (int i = 0 ; i<event_list->index ; i++){
 		time = start_time + delta_t*event_list->event_indexes[i];
-		fits_write_col(file->fptr, TDOUBLE, file->timeCol,
+        fits_write_col(file->fptr, TDOUBLE, file->timeCol,
 					   file->row, 1, 1, &time, status);
         time_wo_parabola = start_time + delta_t*event_list->event_indexes_wo_parabola[i];
         fits_write_col(file->fptr, TDOUBLE, file->time0Col,
