@@ -91,6 +91,8 @@ struct Parameters {
 									// Given in %
 	double kappaMKC = 3.0;			// Used in medianKappaClipping
 	double levelPrvPulse = 100.0;  	// Secondary pulses must be 1/levelPrvPulse times larger than the preceding pulse
+	const int maxPulsesPerRecordNoise = 10000;	// Maximum number of pulses per record used in findTstartNoise (size of its output vectors)
+										// It plays the role of the 'EventListSize' input parameter of teslib/tesrecons
 
 // INPUT FILES
 

@@ -140,7 +140,6 @@
      
      char str_stat[12];
      char str_stat1[12];
-     double cutFreq = 0.;
      int boxLength = 0;
      
      int intervalMinSamples_base2 = pow(2,floor(log2(par.intervalMinSamples)));
@@ -825,8 +824,7 @@
      }
 
      // Check Boxlength
-     cutFreq = 2 * (1/(2*pi*par.scaleFactor));
-     boxLength = (int) ((1/cutFreq) * samprate);
+     boxLength = boxcarLength(par.scaleFactor, samprate);
      if (boxLength <= 1)
      {
          message = "lpf_boxcar: scaleFactor too small => Cut-off frequency too high => Equivalent to not filter.";
@@ -2075,7 +2073,7 @@
   * findPulsesNoise function: This function finds the pulses in a record by using the 'findTstartNoise' function.
   * 
   * - Declare variables
-  * - Estimate the threshold (call 'medianKappaClipping')
+  * - Estimate the threshold (call 'medianKappaClipping' from 'pulseprocess.cpp')
   * - Find pulses (call 'findTstartNoise')
   *
   * Parameters:
@@ -2088,8 +2086,8 @@
   * - samplingRate: Sampling rate
   * - samplesup: Number of consecutive samples above the threshold required to identify a pulse ('samplesUp')
   * - nsgms: Number of sigmas used to set the threshold
-  * - stopCriteriamkc: Stop criterion used in 'medianKappaClipping_noiseSigma' (%)
-  * - kappamkc: Kappa value used in 'medianKappaClipping_noiseSigma'
+  * - local_stopcriteriamkc: Stop criterion used in 'medianKappaClipping' (%)
+  * - kappamkc: Kappa value used in 'medianKappaClipping'
   ****************************************************************************/
  int findPulsesNoise(
   gsl_vector *vectorinDER,
@@ -2111,17 +2109,18 @@
      // Declare variables
      double thresholdmediankappa;	// Threshold to look for pulses in the first derivative
      
-     gsl_vector_set_zero(*quality);
-     
+     // LPF box-car length (samples), the same as in 'lpf_boxcar'
+     int boxLPF = boxcarLength(scalefactor, samplingRate);
+
      // First step to look for single pulses: Establish the threshold (call medianKappaClipping)
-     if (medianKappaClipping (vectorinDER, kappamkc, local_stopcriteriamkc, nsgms, (int)(pi*samplingRate*scalefactor), &thresholdmediankappa))
+     if (medianKappaClipping (vectorinDER, kappamkc, local_stopcriteriamkc, nsgms, boxLPF, &thresholdmediankappa))
      {
          message = "Cannot run medianKappaClipping looking for single pulses";
-         EP_PRINT_ERROR(message,EPFAIL);
+         EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
      }
      *threshold = thresholdmediankappa;
      
-     if (findTstartNoise (10000,vectorinDER, thresholdmediankappa, samplesup, nPulses, tstart, quality))
+     if (findTstartNoise (maxPulsesPerRecordNoise,vectorinDER, thresholdmediankappa, samplesup, nPulses, tstart, quality))
      {
          message = "Cannot run findTstartNoise";
          EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
@@ -2179,7 +2178,7 @@
      bool foundPulse = false;
      
      // Allocate GSL vectors
-     // It is not necessary to check the allocation because 'maxPulsesPerRecord' is fixed by the caller ('findPulsesNoise') and > 0
+     // It is not necessary to check the allocation because 'maxPulsesPerRecord' is the constant 'maxPulsesPerRecordNoise' (> 0)
      // The output vectors may arrive already allocated (by the caller or by a previous call for another record):
      // reuse them if they have the right size, otherwise free them before allocating (to avoid memory leaks)
      gsl_vector **outputs[2] = {tstartgsl, flagTruncated};

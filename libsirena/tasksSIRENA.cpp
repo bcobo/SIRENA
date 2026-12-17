@@ -1905,8 +1905,7 @@ int filderLibrary(ReconstructInitSIRENA** reconstruct_init, double samprate, int
         double scaleFactor = (*reconstruct_init)->scaleFactor;
         
         // Check boxLength
-        double cutFreq = 2 * (1/(2*pi*scaleFactor));
-        int boxLength = (int) ((1/cutFreq) * samprate);
+        int boxLength = boxcarLength(scaleFactor, samprate);
         
         if (isNumber((*reconstruct_init)->tstartPulse1))
         {
@@ -2189,8 +2188,7 @@ int procRecord(ReconstructInitSIRENA** reconstruct_init, double tstartRecord, do
     gsl_vector_memcpy(recordNOTFILTERED,record);
     
     // Check boxLength
-    double cutFreq = 2 * (1/(2*pi*scaleFactor));
-    int boxLength = (int) ((1/cutFreq) * samprate);
+    int boxLength = boxcarLength(scaleFactor, samprate);
     if (boxLength <= 1)
     {
         message = "lpf_boxcar: scaleFactor too small => Cut-off frequency too high => Equivalent to not filter.";

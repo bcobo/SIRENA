@@ -45,6 +45,7 @@ MAP OF SECTIONS IN THIS FILE:
  - 21. smoothDerivative_causal
  - 22. kernelNOcausal
  - 23. derivativeProcess
+ - 24. boxcarLength
 
 *******************************************************************************/
 
@@ -92,18 +93,12 @@ int lpf_boxcar (gsl_vector **invector, int szVct, double scaleFactor, int sample
 	// Declare variables
 	gsl_vector *invectorAux;
 	gsl_vector *invectorAux1;
-	double cutFreq;	//Frequency domain
 	int boxLength;	//Time domain
 	double boxSum = 0.0;
 
-	// Define the LPF (frequency domain) and the box-car function (time domain)
-	cutFreq = 2 * (1/(2*pi*scaleFactor));	//According to Jan, sinc(f1)=0.6 where f1=1/(2pi*scaleFactor)
-						//sinc(0.5)~0.6 => f1~0.5
-						//sinc(fc)=0, sinc(1)=0 => fc=1
-						//fc=kf1 => fc~2f1
-	boxLength =(int) ((1/cutFreq) * sampleRate);
+	// Define the LPF (frequency domain) and the box-car function (time domain) (call 'boxcarLength')
+	boxLength = boxcarLength(scaleFactor, sampleRate);
 
-	if (boxLength < 1)		boxLength = 1;
 	if (boxLength >= szVct)	        return(4);
 
 	// It is going to work with a longer vector to not have fake results for the last boxLength windows
@@ -3467,3 +3462,35 @@ int derivativeProcess(gsl_vector **record, int windowSize, int offset, Derivativ
     return 0;
 }
 /*xxxx end of SECTION 23 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+
+
+
+/***** SECTION 24 ************************************************************
+* boxcarLength function: This function calculates the length (in samples) of the box-car used to low-pass filter
+*                        (see 'lpf_boxcar'). It is the common definition used wherever the box-car length is needed.
+*
+* According to Jan:
+* 	sinc(f1)=0.6 where f1=1/(2pi*scaleFactor)
+*	sinc(0.5)~0.6 => f1~0.5
+*   	sinc(fc)=0, sinc(1)=0 => fc=1
+*   	fc=kf1 => fc~2f1
+*
+* The box-car length is (1/fc)*sampleRate (truncated to an integer) and it is forced to be at least 1 sample
+* (a box-car of 1 sample is equivalent to not filtering, e.g. if scaleFactor=0).
+*
+* Parameters:
+* - scaleFactor: Scale factor
+* - sampleRate: Sampling frequency (samples per second)
+*
+* The function returns the box-car length in samples (>= 1).
+******************************************************************************/
+int boxcarLength (double scaleFactor, int sampleRate)
+{
+	double cutFreq = 2 * (1/(2*pi*scaleFactor));	// Cut-off frequency (Hz); infinite if scaleFactor=0
+	int boxLength = (int) ((1/cutFreq) * sampleRate);
+
+	if (boxLength < 1)	boxLength = 1;
+
+	return (boxLength);
+}
+/*xxxx end of SECTION 24 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/

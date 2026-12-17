@@ -28,6 +28,7 @@
 	#include <iomanip>      // std::setprecision
 
 	int lpf_boxcar (gsl_vector **invector, int szVct, double scaleFactor, int sampleRate);
+	int boxcarLength (double scaleFactor, int sampleRate);
 	int differentiate (gsl_vector **invector,int szVct);
 
 	int findMeanSigma (gsl_vector *invector, double *mean, double *sigma);
