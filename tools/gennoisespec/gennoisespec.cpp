@@ -1313,8 +1313,17 @@
          if (((asquid>0) && (plspolar<0)) || ((asquid<0) && (plspolar>0)))	gsl_vector_scale(ioutgsl_aux,-1.0);
          gsl_vector_memcpy(ioutgslNOTFIL,ioutgsl_aux);
          
-         // To avoid taking into account the pulse tails at the beginning of a record as part of a pulse-free interval
+         // To avoid taking into account the pulse tails at the beginning of a record as part of a pulse-free interval:
+         // number of samples at the beginning of the record that still belong to the excluded region of the last pulse
+         // found in the previous records (TIME is the time of the first sample of the record; the records must belong
+         // to the same pixel and be sorted in time)
          tail_duration = 0;
+         if (tEndExcludedPrev > gsl_vector_get(timegsl_block,i))
+         {
+             // The small tolerance (1e-3 samples) avoids adding a sample due to rounding errors in the times
+             double tailSamples = ceil((tEndExcludedPrev-gsl_vector_get(timegsl_block,i))*samprate-1e-3);
+             tail_duration = (tailSamples < (double)ioutgsl->size) ? (int)tailSamples : (int)ioutgsl->size;
+         }
          
          // Low-pass filtering
          status = lpf_boxcar(&ioutgsl_aux,ioutgsl_aux->size,par.scaleFactor,samprate);
@@ -1353,7 +1362,15 @@
              EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
          }
 
-         if (nPulses != 0)	pulseFound = 1;
+         pulseFound = (nPulses != 0) ? 1 : 0;
+         
+         // Time at which the excluded region of the last pulse of the record ends (tstarts are in increasing order)
+         if (nPulses != 0)
+         {
+             double tEndExcluded = gsl_vector_get(timegsl_block,i)
+                 + (gsl_vector_get(tstartgsl,nPulses-1)+pulse_length+par.nplPF*pulse_length)/samprate;
+             if (tEndExcluded > tEndExcludedPrev)	tEndExcludedPrev = tEndExcluded;
+         }
 
          if ((pulseFound == 1) || (tail_duration != 0))
          {
@@ -1456,7 +1473,7 @@
   * findInterval: This function identifies pulse-free intervals in an input vector containing pulses.
   *               The pulse-free intervals must have a minimum length specified by 'intervalMinBins'.
   *               For a given pulse, the interval including the pulse is defined as:
-  *                 Tstart, Tend + nPF * pulse_length  (with Tend = pulse_length)
+  *                 [Tstart, Tend + nPF * pulse_length)  (with Tend = Tstart + pulse_length)
   *
   * - Declare necessary variables
   * - If the input vector contains pulses:
@@ -1466,11 +1483,11 @@
   *     - End the search for additional pulse-free intervals
   *
   * Parameters:
-  * - tail_duration: Length of the tail of a previous pulse (samples)
+  * - tail_duration: Number of samples at the beginning of the input vector that belong to the excluded region of a pulse of a previous record
   * - invector: Input vector CONTAINING pulses
   * - startpulse: Vector containing the start times (Tstart) of all pulses in the input vector (samples)
   * - npin: Number of pulses in the input vector
-  * - pulse_length: Pulse length (samples)
+  * - local_pulse_length: Pulse length (samples)
   * - nPF: Number of pulse lengths after the end of a pulse to start a pulse-free interval
   * - interval: Minimum length of a pulse-free interval (samples)
   * - ni: Number of pulse-free intervals found in the input vector
@@ -1481,19 +1498,24 @@
  {
      // Declare variables
      long start;		// Auxiliary variable, possible starting time of a pulse-free interval
+     long size = invector->size;	// Signed copy of the size (to avoid unsigned arithmetic in 'size-start')
      int niinc;		// Increase the number of pulse-free intervals
      *ni = 0;
 
      // startinterval is allocated with the maximum possible pulse-free intervals
+     // (the vector of the previous record is freed first to avoid memory leaks)
      // Not necessary handling division by zero because of interval being always greater than zero
+     if (*startinterval != NULL)	{gsl_vector_free(*startinterval); *startinterval = 0;}
      *startinterval = gsl_vector_alloc(invector->size/interval+1);
      
-     if ((tail_duration != 0) && (tail_duration >= gsl_vector_get(startpulse,0)))	start = gsl_vector_get(startpulse,0);
+     if ((tail_duration != 0) && (npin > 0) && (tail_duration >= gsl_vector_get(startpulse,0)))	start = gsl_vector_get(startpulse,0);
      else										start = tail_duration;
 
+     // The pulses tstarts are in increasing order (as provided by 'findTstartNoise')
      for (int i=0; i<npin; i++)
      {
-         //If the input vector has pulses, it looks for pulse-free intervals between pulses
+         // If the pulse starts after 'start', it looks for pulse-free intervals between 'start' and the pulse
+         // (otherwise the pulse starts inside the excluded region of the previous pulse)
          if (gsl_vector_get(startpulse,i)-start >= 0)
          {
              niinc = (gsl_vector_get(startpulse,i)-start)/interval;
@@ -1502,29 +1524,18 @@
              {
                  gsl_vector_set(*startinterval,j,start+(j-*ni)*interval);
              }
-             start = gsl_vector_get(startpulse,i)+local_pulse_length+nPF*local_pulse_length;
              *ni = *ni+niinc;
          }
-         else
-             //The tend+nPF*pulse_length of a pulse is aliased to the start of the next pulse
-         {
-             if (gsl_vector_get(startpulse,i)-gsl_vector_get(startpulse,i-1)<0)
-             {
-                 start = gsl_vector_get(startpulse,i-1)+local_pulse_length+nPF*local_pulse_length;
-             }
-             else
-             {
-                 start = gsl_vector_get(startpulse,i)+local_pulse_length+nPF*local_pulse_length;
-             }
-         }
+         // The excluded region ends nPF pulse lengths after the end of the current pulse
+         start = gsl_vector_get(startpulse,i)+local_pulse_length+nPF*local_pulse_length;
      }
 
-     if ((int) (invector->size-start) >interval)
+     if (size-start >= interval)
      {
          //If there are no more pulses in the event, it looks for pulse-free intervals at the end of the event
          //and the search for more pulse-free intervals is finished
          
-         niinc = (invector->size-start)/interval;
+         niinc = (size-start)/interval;
          
          for (int j=*ni; j<*ni+niinc; j++)
          {
@@ -1554,6 +1565,8 @@
      // Result is the integer part of the division
      
      // startinterval is allocated with the number of pulse-free intervals
+     // (the vector of the previous record is freed first to avoid memory leaks)
+     if (*startinterval != NULL)	{gsl_vector_free(*startinterval); *startinterval = 0;}
      *startinterval = gsl_vector_alloc(*ni);
      
      for (int i=0;i<*ni;i++)

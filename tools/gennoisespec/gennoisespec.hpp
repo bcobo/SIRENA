@@ -154,6 +154,8 @@ struct Parameters {
 	//Used in relation with findInterval
 	int nIntervals;			// Number of free-pulse intervals in an event
 	gsl_vector *startIntervalgsl;	// In samples
+	double tEndExcludedPrev = -1.0;	// Time (s, as the TIME column) at which the excluded region of the last pulse found in the
+					// previous records ends (-1: no pulse found yet). Kept between calls to inDataIterator
 
 	// Parameters used to write output FITS files
 	IOData obj;
