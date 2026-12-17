@@ -258,11 +258,27 @@ void runDetect(TesRecord* record, int trig_reclength, int lastRecord, int nrecor
              real_data = 1;
         }
 
+        /*if (nrecord == 1)
+        {
+            cout<<"Before converting I to R:"<<endl;
+            for (int i=3495;i<3505;i++)
+            {
+                cout<<i+1<<" "<<gsl_vector_get(invector,i+1)<<endl;
+            }
+        }*/
         if (convertI2R((*reconstruct_init)->EnergyMethod,(*reconstruct_init)->i2rdata->I0_START,(*reconstruct_init)->i2rdata->IMIN,(*reconstruct_init)->i2rdata->IMAX,(*reconstruct_init)->i2rdata->ADU_CNV, (*reconstruct_init)->i2rdata->ADU_BIAS,(*reconstruct_init)->i2rdata->I_BIAS, (*reconstruct_init)->i2rdata->Ifit, (*reconstruct_init)->i2rdata->V0, (*reconstruct_init)->i2rdata->RL, (*reconstruct_init)->i2rdata->L, &invector, real_data))
         {
             message = "Cannot run routine convertI2R";
             EP_EXIT_ERROR(message,EPFAIL);
         }
+        /*if (nrecord == 1)
+        {
+            cout<<"After converting I to R:"<<endl;
+            for (int i=3495;i<3505;i++)
+            {
+                cout<<i+1<<" "<<gsl_vector_get(invector,i+1)<<endl;
+            }
+        }*/
     }
 
     for (int i=0;i<(int)(invector->size);i++)	// Because in 'runEnergy' the record (TesRecord) is used => The I2R or I2RFITTED transformed record has to be used
@@ -2222,10 +2238,15 @@ int procRecord(ReconstructInitSIRENA** reconstruct_init, double tstartRecord, do
         message = "Cannot run routine derivativeProcess";
         EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
     }
-    /*cout<<"______Derivative:"<<endl;
-    for (int kkk=3495;kkk<3505;kkk++)
-        //cout<<kkk+1<<" "<<gsl_vector_get(record,kkk+1)<<endl;
-        cout<<kkk+1<<" "<<gsl_vector_get(recordRaw,kkk+1)<<" "<<gsl_vector_get(record,kkk+1)<<endl;
+    /*if (nrecord == 1)
+    {
+        cout<<"______Derivative:"<<endl;
+        for (int kkk=3495;kkk<3505;kkk++)
+        {
+            //cout<<kkk+1<<" "<<gsl_vector_get(record,kkk+1)<<endl;
+            cout<<kkk+1<<" "<<gsl_vector_get(recordRaw,kkk+1)<<" "<<gsl_vector_get(record,kkk+1)<<endl;
+        }
+    }
     gsl_vector_free(recordRaw); recordRaw =0;*/
 
     gsl_vector_memcpy(recordDERIVATIVE,record);
@@ -3384,9 +3405,9 @@ int createHisto (gsl_vector *invector, int nbins, gsl_vector **xhistogsl, gsl_ve
  * From the discrete function x[n] (n=0,...,N-1 => Length = N) and according to the time-shifting property of the Fourier transform:
  *
  *  x[n]   <------> X[f]
- *  x[n-m] <------> X[f]·exp(-j2·pi·m/N)
+ *  x[n-m] <------> X[f]ï¿½exp(-j2ï¿½piï¿½m/N)
  *
- *  If Shift = m, then Phase due to the shift = 2·pi·m/N, and thus m = Phase due to the shift·N/(2·pi)
+ *  If Shift = m, then Phase due to the shift = 2ï¿½piï¿½m/N, and thus m = Phase due to the shiftï¿½N/(2ï¿½pi)
  *
  * - Declare variables
  * - Compute the FFT of 'vector1'
@@ -5335,7 +5356,7 @@ int readAddSortParams(ReconstructInitSIRENA *reconstruct_init,fitsfile **inLibOb
                         gsl_linalg_LU_decomp(aux, perm1, &s);
                         gsl_linalg_LU_invert(aux, perm1, inv);
                         gsl_permutation_free(perm1); perm1 = 0;
-                        gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1.0,inv,R_transW,0.0,matrixaux1);      // matrixaux1 = [(R'WR)^(-1)]·R'W       matrixaux1=(2xfixedlengths_j)
+                        gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1.0,inv,R_transW,0.0,matrixaux1);      // matrixaux1 = [(R'WR)^(-1)]ï¿½R'W       matrixaux1=(2xfixedlengths_j)
                         vectoraux1_2 = gsl_vector_alloc(gsl_vector_get(fixedlengths,j)*2);
                         for (int ii=0;ii<2;ii++)
                         {
@@ -6548,7 +6569,7 @@ int calculateIntParams(ReconstructInitSIRENA *reconstruct_init, int indexa, int 
                 gsl_linalg_LU_decomp(aux, perm, &s);
                 gsl_linalg_LU_invert(aux, perm, inv);
                 gsl_permutation_free(perm); perm = 0;
-                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1.0,inv,R_transW,0.0,matrixaux1);      // matrixaux1 = [(R'WR)^(-1)]·R'W       matrixaux1=(2xPL)
+                gsl_blas_dgemm(CblasNoTrans,CblasNoTrans,1.0,inv,R_transW,0.0,matrixaux1);      // matrixaux1 = [(R'WR)^(-1)]ï¿½R'W       matrixaux1=(2xPL)
                 vectoraux1_2 = gsl_vector_alloc(gsl_vector_get(fixedlengths,j)*2);
                 for (int i=0;i<2;i++)
                 {
@@ -6697,7 +6718,7 @@ int vector2matrix (gsl_vector *vectorin, gsl_matrix **matrixout)
  *
  * Conversion according to 'EnergyMethod'=I2RDER:
  *
- *    R = (V0-I·RL-L·dI/dt)/I
+ *    R = (V0-Iï¿½RL-Lï¿½dI/dt)/I
  *
  * A scaling factor of 10^5 has been applied in the quasi-resistance space (for both I2R and I2RFITTED transformations) to avoid rounding errors when working with very small numbers.
  *  
@@ -6805,7 +6826,7 @@ int convertI2R (char* EnergyMethod,double Ibias, double Imin, double Imax, doubl
     }
     else if (strcmp(EnergyMethod,"I2RDER") == 0)
     {
-        // R = (V0-I·RL-L·dI/dt)/I
+        // R = (V0-Iï¿½RL-Lï¿½dI/dt)/I
 
         gsl_vector *I = gsl_vector_alloc((*invector)->size);
         // It is not necessary to check the allocation beacuse 'invector' size must be > 0
@@ -6848,12 +6869,12 @@ int convertI2R (char* EnergyMethod,double Ibias, double Imin, double Imax, doubl
             }
         }
 
-        // -I·RL
+        // -Iï¿½RL
         gsl_vector *factor1 = gsl_vector_alloc((*invector)->size);
         gsl_vector_memcpy(factor1,I);
         gsl_vector_scale(factor1,1*RL);
 
-        // -L·dI/dt
+        // -Lï¿½dI/dt
         gsl_vector *factor2 = gsl_vector_alloc((*invector)->size);
         gsl_vector_memcpy(factor2,I);
         if (differentiate (&factor2,factor2->size))
@@ -6863,9 +6884,9 @@ int convertI2R (char* EnergyMethod,double Ibias, double Imin, double Imax, doubl
         }
         gsl_vector_scale(factor2,1*L);
 
-        gsl_vector_add(factor1,factor2);     // -I·RL-L·dI/dt
-        gsl_vector_add_constant(factor1,-V0); // V0-I·RL-L·dI/dt
-        gsl_vector_div(factor1,I);           // (V0-I·RL-L·dI/dt)/I
+        gsl_vector_add(factor1,factor2);     // -Iï¿½RL-Lï¿½dI/dt
+        gsl_vector_add_constant(factor1,-V0); // V0-Iï¿½RL-Lï¿½dI/dt
+        gsl_vector_div(factor1,I);           // (V0-Iï¿½RL-Lï¿½dI/dt)/I
 
         gsl_vector_memcpy(*invector,factor1);
 
@@ -9073,19 +9094,19 @@ void th_runEnergy(TesRecord* record, int nrecord, int trig_reclength, Reconstruc
  *
  *
  * It is assumed that all pulses are scaled versions of a template. In the frequency domain (as noise can be frequency-dependent), the raw data can be
- * expressed as D(f)=E·S(f)+N(f), where S(f) is the normalized model pulse shape in the frequency domain, N(f) is the noise power spectrum and E is the scalar
+ * expressed as D(f)=Eï¿½S(f)+N(f), where S(f) is the normalized model pulse shape in the frequency domain, N(f) is the noise power spectrum and E is the scalar
  * amplitude corresponding to the photon energy.
  *
  *A second assumption is that the noise is stationary, i.e., it does not vary with time. The amplitude of each pulse can then be estimated by minimizing, in a
  * weighted least-squares sense, the difference between the noisy data and the model pulse shape. The X^2 condition to be minimized is:
  *
- *            (D(f)-E·S(f))^2
+ *            (D(f)-Eï¿½S(f))^2
  *  X^2 = SUM ---------------- 
  *                N(f)^2
  *
  * In the time domain, the amplitude is obtained as the best weighted (optimally filtered) sum of the pulse values:
  * 
- * E = k·SUM d(t)*op(t)
+ * E = kï¿½SUM d(t)*op(t)
  * 
  * where of(t) is the time-domain expression of the optimal filter which in frequency domain
  *                          
@@ -10830,9 +10851,9 @@ int pulseGrading (ReconstructInitSIRENA *reconstruct_init, int tstart, long grad
  *   In practice, the alignment of the pulse relative to the trigger is not perfectly accurate. Therefore, a number of n lags can be used to locate the peak energy
  *   value. The n peak values are then fitted to a parabola to determine the most accurate energy and to obtain a corrected start time.
  *
- * Time domain: E = SUM p(t)·of(t)
+ * Time domain: E = SUM p(t)ï¿½of(t)
  *
- * Frequency domain: E = SUM P(f)·OF(f)
+ * Frequency domain: E = SUM P(f)ï¿½OF(f)
  *
  *  A normalization factor must be included in the energy calculation in the time domain, which is related to the FFT normalization:
  *  FFT normalization factor = 1/n => Normalization factor for the energy calculation (in the time domain) = 1/n, where n is the filter length.
@@ -10880,7 +10901,7 @@ int pulseGrading (ReconstructInitSIRENA *reconstruct_init, int tstart, long grad
  *       bm -> Baseline of the measured data
  *       b0 -> Baseline in the calibration
  *
- *   => d(E) - dab = E . sab + (bm-b0) => Datos = E · Modelo + Baseline => y = E·x + B (condition equation)
+ *   => d(E) - dab = E . sab + (bm-b0) => Datos = E ï¿½ Modelo + Baseline => y = Eï¿½x + B (condition equation)
  *
  *   where dab = s(Ea) - Ea/(Eb-Ea) * (s(Eb)-s(Ea))  and sab = (s(Eb) - s(Ea))/(Eb - Ea) can be pre-calculated. That way, you see that if you subtract dab
  *   to your data, you end up again in an optimal filter like situation with your data modeled by something that is proportional to a template
@@ -10890,10 +10911,10 @@ int pulseGrading (ReconstructInitSIRENA *reconstruct_init, int tstart, long grad
  * 
  *   Anyway, this is now a linear chi^2 problem which has an exact solution:
  *
- *   y = E·X + B => y0 = E·x0 + B => SUM{xiyi} = E·SUM{xi^2} + mB => Matricial expression => chi^2 taking into account the errors
- *                  y1 = E·x1 + B                                   X'Y = |E|·X'X           chi^2 = SUM{(data-model)^2}/sigma^2
+ *   y = Eï¿½X + B => y0 = Eï¿½x0 + B => SUM{xiyi} = Eï¿½SUM{xi^2} + mB => Matricial expression => chi^2 taking into account the errors
+ *                  y1 = Eï¿½x1 + B                                   X'Y = |E|ï¿½X'X           chi^2 = SUM{(data-model)^2}/sigma^2
  *                  ...                                                   |B|
- *                  yN = E·xN + B                                   |E| = (1/(X'X))X'Y      y/sigma = E·x/sigma
+ *                  yN = Eï¿½xN + B                                   |E| = (1/(X'X))X'Y      y/sigma = Eï¿½x/sigma
  *                                                                  |B|
  *                                                            
  *                                                                  |E| = (1/(X'WX))X'WY
@@ -10936,14 +10957,12 @@ int calculateEnergy (gsl_vector *pulse, gsl_vector *filter, gsl_vector_complex *
         log_debug("pulse->size: %i",pulse->size);
         log_debug("productSize: %i",productSize);
     }
-    //cout<<"pulse->size: "<<pulse->size<<endl;
-    //cout<<"filter->size: "<<filter->size<<endl;
     /*if (LowRes == 0)
     {
-    for (int i=0;i<pulse->size;i++)
-        cout<<i<<" "<<gsl_vector_get(pulse,i)<<endl;
+        for (int i=0;i<pulse->size;i++)
+        //for (int i=0;i<50;i++)
+            cout<<i<<" "<<gsl_vector_get(pulse,i)<<endl;
     }*/
-
 
     // Fill with 0's at the extreme of the pulses (those parts to be used when shifting the lags to calculate the convolution)
     /*for (int i=0;i<reconstruct_init->nLags/2;i++)
@@ -11739,7 +11758,7 @@ int calculateEnergy (gsl_vector *pulse, gsl_vector *filter, gsl_vector_complex *
         {
             gsl_vector *EB = gsl_vector_alloc(2);
             
-            gsl_blas_dgemv(CblasNoTrans,1.0,PRCLOFWN,pulse,0.0,EB);                           // [(R'WR)^(-1)]R'W·pulse
+            gsl_blas_dgemv(CblasNoTrans,1.0,PRCLOFWN,pulse,0.0,EB);                           // [(R'WR)^(-1)]R'Wï¿½pulse
             
             *calculatedEnergy = gsl_vector_get(EB,0);
             log_debug("calculatedEnergyOPTFILT+WEIGHTN: %f",*calculatedEnergy);
@@ -12051,7 +12070,7 @@ int calculateEnergy (gsl_vector *pulse, gsl_vector *filter, gsl_vector_complex *
 
                     gsl_vector *EB = gsl_vector_alloc(2);
                     
-                    gsl_blas_dgemv(CblasNoTrans,1.0,PRCLCOV,P_Dab,0.0,EB);                           // [(R'WR)^(-1)]R'W·D'
+                    gsl_blas_dgemv(CblasNoTrans,1.0,PRCLCOV,P_Dab,0.0,EB);                           // [(R'WR)^(-1)]R'Wï¿½D'
 
                     // D' = P_Dab
                     *calculatedEnergy = gsl_vector_get(EB,0);

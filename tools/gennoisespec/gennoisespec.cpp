@@ -1228,11 +1228,6 @@
      gsl_vector *qualitygsl = gsl_vector_alloc(eventsz);
      int nPulses;
      double threshold;
-
-     gsl_vector *tstartDERgsl = gsl_vector_alloc(eventsz);
-     gsl_vector *tmaxDERgsl = gsl_vector_alloc(eventsz);
-     gsl_vector *maxDERgsl = gsl_vector_alloc(eventsz);
-     gsl_vector *tendDERgsl = gsl_vector_alloc(eventsz);
      
      int pulseFound = 0;	// 0->The function findTstart has not found any pulse
      // 1->The function findTstart has found at least one pulse
@@ -1362,8 +1357,6 @@
 
          if (nPulses != 0)	pulseFound = 1;
 
-         nPulses = 0;
-         
          if ((pulseFound == 1) || (tail_duration != 0))
          {
              // Finding the pulse-free intervals in each record 
@@ -1452,10 +1445,7 @@
      gsl_vector_free(ph_idgsl_block); ph_idgsl_block = 0;
      gsl_vector_free(derSGN); derSGN = 0;
      gsl_vector_free(tstartgsl); tstartgsl = 0;
-     gsl_vector_free(tstartDERgsl); tstartDERgsl = 0;
-     gsl_vector_free(tmaxDERgsl); tmaxDERgsl = 0;
-     gsl_vector_free(maxDERgsl); maxDERgsl = 0;
-     gsl_vector_free(tendDERgsl); tendDERgsl = 0;
+     gsl_vector_free(qualitygsl); qualitygsl = 0;
      
      gsl_vector_free(EventSamples); EventSamples = 0;
      
@@ -2087,7 +2077,6 @@
   * - Declare variables
   * - Estimate the threshold (call 'medianKappaClipping')
   * - Find pulses (call 'findTstartNoise')
-  * - Free allocated GSL vectors
   *
   * Parameters:
   * - vectorinDER: Derivative of the low-pass filtered 'vectorin'
@@ -2122,8 +2111,6 @@
      // Declare variables
      double thresholdmediankappa;	// Threshold to look for pulses in the first derivative
      
-     gsl_vector *maxDERgsl = gsl_vector_alloc(vectorinDER->size);
-      
      gsl_vector_set_zero(*quality);
      
      // First step to look for single pulses: Establish the threshold (call medianKappaClipping)
@@ -2134,14 +2121,11 @@
      }
      *threshold = thresholdmediankappa;
      
-     if (findTstartNoise (10000,vectorinDER, thresholdmediankappa, samplesup, nPulses, tstart, quality, &maxDERgsl))
+     if (findTstartNoise (10000,vectorinDER, thresholdmediankappa, samplesup, nPulses, tstart, quality))
      {
-         message = "Cannot run findTstartNoise with two rows in models";
-         EP_PRINT_ERROR(message,EPFAIL);
+         message = "Cannot run findTstartNoise";
+         EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
      }
-       
-     // Free allocated GSL vectors
-     if (maxDERgsl != NULL)      {gsl_vector_free(maxDERgsl); maxDERgsl = 0;}
      
      return(EPOK);
  }
@@ -2149,31 +2133,31 @@
  
  
  /***** SECTION 8 ************************************************************
-  * findTstartNoise function: This function finds the pulses tstarts in the input vector (first derivative of the filtered record)
+  * findTstartNoise function: This function finds the pulses tstarts in the noise input vector (first derivative of the filtered record)
   *
-  * This function scans all values the derivative of the (low-pass filtered) record until it finds nSamplesUp consecutive values (due to the noise more than 1 value is
-  * required) over the threshold. To look for more pulses, it finds nSamplesUp consecutive values
-  * (due to the noise) under the threshold and then, it starts to scan again.
+  * This function scans the values of the derivative of the (low-pass filtered) record until it finds nSamplesUp consecutive values
+  * over the threshold (nSamplesUp>1 makes the detection more robust against noise). To look for more pulses, it waits for nSamplesUp
+  * consecutive values under the threshold and then it starts to scan again.
   *
   * - Declare variables
-  * - Allocate GSL vectors
-  * - Obtain tstart of each pulse in the derivative:
-  * 	- If der_i>threshold and foundPulse=false, it looks for nSamplesUp consecutive samples over the threshold
+  * - Allocate GSL vectors (or reuse them if they already have the right size)
+  * - Obtain tstart of each pulse in the derivative (the last sample is not checked because it is a copy of the previous one, see 'differentiate'):
+  * 	- If foundPulse=false, it looks for nSamplesUp consecutive samples over the threshold
   *   		- If not, it looks again for a pulse crossing over the threshold
-  *	        - If yes, a pulse is found (truncated if it is at the beginning)
-  *	- If der_i>threshold and foundPulse=true, it looks for a sample under the threshold
-  *   		- If not, it looks again for a sample under the threshold
-  *       	- If yes, it looks for nSamplesUp consecutive samples under the threshold and again it starts to look for a pulse
+  *	        - If yes, a pulse is found (tstart is the first of those samples and the pulse is flagged as truncated if tstart=0)
+  *	- If foundPulse=true, it looks for nSamplesUp consecutive samples under the threshold
+  *   		- If a sample over the threshold appears, the count of samples under the threshold restarts
+  *       	- If they are found, the pulse has ended and it starts to look for another pulse
+  * - Return EPFAIL if more than maxPulsesPerRecord pulses are found
   *
   * Parameters:
-  * - maxPulsesPerRecord: Expected maximum number of pulses per record in order to not allocate the GSL variables with the size of the input vector
+  * - maxPulsesPerRecord: Expected maximum number of pulses per record (size of the output GSL vectors), in order not to allocate them with the size of the input vector
   * - der: First derivative of the (low-pass filtered) record
   * - adaptativethreshold: Threshold
   * - nSamplesUp: Number of consecutive samples over the threshold to 'find' a pulse
   * - numberPulses: Number of found pulses
   * - tstartgsl: Pulses tstart (in samples)
-  * - flagTruncated: Flag indicating if the pulse is truncated (inside this function only initial truncated pulses are classified)
-  * - maxDERgsl: Maximum of the first derivative of the (low-pass filtered) record inside each found pulse
+  * - flagTruncated: Flag indicating if the pulse is truncated (inside this function only pulses truncated at the beginning of the record are flagged)
   ******************************************************************************/
  int findTstartNoise(
     int maxPulsesPerRecord,
@@ -2185,8 +2169,7 @@
     int *numberPulses,
 
     gsl_vector **tstartgsl,
-    gsl_vector **flagTruncated,
-    gsl_vector **maxDERgsl)
+    gsl_vector **flagTruncated)
  {
      char valERROR[256];
      
@@ -2194,88 +2177,84 @@
      int szRw = der->size;	 // Size of segment to process
      *numberPulses = 0;
      bool foundPulse = false;
-     int i = 0;		// To go through the elements of a vector
      
      // Allocate GSL vectors
-     // It is not necessary to check the allocation because 'maxPulsesPerRecord'='EventListSize'(input parameter) must already be > 0
-     *tstartgsl = gsl_vector_alloc(maxPulsesPerRecord);	
-     *flagTruncated = gsl_vector_alloc(maxPulsesPerRecord);
+     // It is not necessary to check the allocation because 'maxPulsesPerRecord' is fixed by the caller ('findPulsesNoise') and > 0
+     // The output vectors may arrive already allocated (by the caller or by a previous call for another record):
+     // reuse them if they have the right size, otherwise free them before allocating (to avoid memory leaks)
+     gsl_vector **outputs[2] = {tstartgsl, flagTruncated};
+     for (int k=0; k<2; k++)
+     {
+         if ((*outputs[k] != NULL) && ((int)((*outputs[k])->size) != maxPulsesPerRecord))
+         {
+             gsl_vector_free(*outputs[k]); *outputs[k] = 0;
+         }
+         if (*outputs[k] == NULL) *outputs[k] = gsl_vector_alloc(maxPulsesPerRecord);
+     }
      gsl_vector_set_zero(*flagTruncated);
-     *maxDERgsl = gsl_vector_alloc(maxPulsesPerRecord);	// Maximum of the first derivative
-     gsl_vector_set_all(*maxDERgsl,-1E3);
      
      int cntUp = 0;
      int cntDown = 0;
      double possibleTstart = 0.0;
-     double possiblemaxDER = 0.0;
      
-     
-     // It looks for a pulse
-     // If a pulse is found (foundPulse==true) => It looks for another pulse
-     do
+     // Single pass through the record. The last sample, i=szRw-1, is not checked because der[szRw-1] is not a real
+     // derivative but a copy of der[szRw-2] (see 'differentiate'), and counting it could trigger a spurious pulse
+     // foundPulse==false => It looks for a pulse (nSamplesUp consecutive samples over the threshold)
+     // foundPulse==true  => It looks for the end of the pulse
+     //                      (nSamplesUp samples under the threshold) in order to look for another pulse
+     for (int i=0; i<szRw-1; i++)
      {
-         foundPulse = false;
+         const double deri = gsl_vector_get(der,i);
          
-         // It looks for a pulse since the beginning (or the previous pulse) to the end of the record
-         while (i < szRw-1)
+         if (foundPulse == false)
          {
-             if (foundPulse == false)
+             // The first condition to detect a pulse is that the adjustedDerivative was over the threshold
+             if (deri > adaptativethreshold)
              {
-                 // The first condition to detect a pulse is that the adjustedDerivative was over the threshold
-                 if (gsl_vector_get(der,i) > adaptativethreshold)
+                 cntUp++;
+                 if (cntUp == 1)
                  {
-                     cntUp++;
-                     if (cntUp == 1)
-                     {
-                         possibleTstart = i;
-                         possiblemaxDER = gsl_vector_get(der,i);
-                     }
-                     else if (cntUp == nSamplesUp)
-                     {
-                         if (*numberPulses == maxPulsesPerRecord)
-                         {
-                             sprintf(valERROR,"%d",__LINE__+6);
-                             string str(valERROR);
-                             message = "Found pulses in record>'EventListSize'(input parameter) => Change EventListSize or check if the threshold is too low => Setting i-th element of vector out of range in line " + str + " (" + __FILE__ + ")"; 
-                             str.clear();
-                             EP_PRINT_ERROR(message,EPFAIL);
-                         }
-                         gsl_vector_set(*maxDERgsl,*numberPulses,possiblemaxDER);
-                         gsl_vector_set(*tstartgsl,*numberPulses,possibleTstart);
-                         if (possibleTstart == 0)	gsl_vector_set(*flagTruncated,*numberPulses,1);
-                         *numberPulses = *numberPulses +1;
-                         foundPulse = true;
-                         cntUp = 0;
-                     }
-                     cntDown = 0;
+                     possibleTstart = i;
                  }
-                 else cntUp = 0;
-             }
-             else
-             {
-                 if (gsl_vector_get(der,i) > gsl_vector_get(*maxDERgsl,*numberPulses-1))
+                 // Not 'else if': with nSamplesUp==1 the first sample over the threshold already identifies the pulse
+                 if (cntUp == nSamplesUp)
                  {
-                     gsl_vector_set(*maxDERgsl,*numberPulses-1,gsl_vector_get(der,i));
-                 }
-                 else if (gsl_vector_get(der,i) < adaptativethreshold)
-                 {
+                     if (*numberPulses == maxPulsesPerRecord)
+                     {
+                         sprintf(valERROR,"%d",__LINE__+6);
+                         string str(valERROR);
+                         message = "Found pulses in record>" + to_string(maxPulsesPerRecord) + " => Check if the threshold is too low => Setting i-th element of vector out of range in line " + str + " (" + __FILE__ + ")"; 
+                         str.clear();
+                         EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
+                     }
+                     gsl_vector_set(*tstartgsl,*numberPulses,possibleTstart);
+                     if (possibleTstart == 0)	gsl_vector_set(*flagTruncated,*numberPulses,1);
+                     *numberPulses = *numberPulses +1;
+                     foundPulse = true;
                      cntUp = 0;
-                     cntDown++;
-                     if (cntDown == nSamplesUp) // nSamplesUp samples under the threshold in order to look for another pulse
-                     {
-                         foundPulse = false; 
-                         cntDown = 0;
-                     }
-                     
                  }
-                 else if (gsl_vector_get(der,i) > adaptativethreshold)
+                 cntDown = 0;
+             }
+             else cntUp = 0;
+         }
+         else
+         {
+             if (deri > adaptativethreshold)
+             {
+                 // Any sample over the threshold breaks the run of consecutive samples under it
+                 cntDown = 0;
+             }
+             else if (deri < adaptativethreshold)
+             {
+                 cntDown++;
+                 if (cntDown == nSamplesUp) // nSamplesUp consecutive samples under the threshold in order to look for another pulse
                  {
+                     foundPulse = false;
                      cntDown = 0;
                  }
              }
-             i++;
          }
-     } while (foundPulse == true);
+     }
      
      return (EPOK);
  }
@@ -2594,7 +2573,7 @@
          message = "failed reading the samplesUp parameter";
          EP_EXIT_ERROR(message,EPFAIL);
      }
-     if (local_par->samplesUp == 0) MyAssert(local_par->samplesUp > 0, (char *)("samplesUp must be greater than 0"));
+     MyAssert(local_par->samplesUp > 0, (char *)("samplesUp must be greater than 0"));
      
      status=ape_trad_query_double("nSgms", &local_par->nSgms);
      if (EXIT_SUCCESS!=status) {

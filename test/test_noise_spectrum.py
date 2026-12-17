@@ -1,73 +1,130 @@
 ################################################################################
-# Runs the generation of a noise spectrum with 'gennoisespec'
-# Then roughly compares this noise spectrum with a reference file.             #
+# Runs 'gennoisespec' on forNoise_50x30.fits and compares the output noise     #
+# spectrum (noise_50x30.fits) with the reference (noise_50x30_reference.fits). #
+#                                                                              #
+# Intended as a regression test while optimizing gennoisespec: numerical data  #
+# must agree within RTOL and the run time is reported.                         #
+#                                                                              #
+# Run (from the 'test' folder, with HEADAS/SIXTE initialized):                 #
+#     pytest -s -q test_noise_spectrum.py                                      #
 ################################################################################
 
 import os
+import shutil
+import time
+from pathlib import Path
 from subprocess import run
 
-# Define environmental variables
-sixte = os.environ["SIXTE"]
-sirena = os.environ["SIRENA"]
-headas = os.environ["HEADAS"]
+import numpy as np
+from astropy.io import fits
 
-# if sirena or sixte are not initiated send message and stopa
-assert sirena != "", "Please set the environmental variable SIRENA and initiate the software using (for sh-like shell): . $SIRENA/bin/sirena-install.sh"
-assert sixte != "", "Please set the environmental variable SIXTE and initiate the software using (for sh-like shell): . $SIXTE/bin/sixte-install.sh"
-assert headas != "", "Please set the environmental variable HEADAS and initiate the software using (for sh-like shell): . $SIXTE/headas-init.sh"
+# Relative tolerance for the numerical comparison (0 => bit-for-bit identical)
+RTOL = 1e-10
 
-outdir = "./data/output"
-indir = "./data/input"
-reference = "./data/reference"
-# read config file date form file config_version.txt
-with open(f"{indir}/config_version.txt", "r") as file:
-    date_config_file = file.read().strip()
+# If SIRENA, SIXTE or HEADAS are not initiated send message and stop
+for var, script in (("SIRENA", "$SIRENA/bin/sirena-install.sh"),
+                    ("SIXTE", "$SIXTE/bin/sixte-install.sh"),
+                    ("HEADAS", "$HEADAS/headas-init.sh")):
+    assert os.environ.get(var, "") != "", \
+        f"Please set the environmental variable {var} and initiate the software using (for sh-like shell): . {script}"
 
-# Create a test for gennoisespec tool to be tested with pytest
+TESTDIR = Path(__file__).resolve().parent
+indir = TESTDIR / "data" / "input"
+outdir = TESTDIR / "data" / "output"
+reference = TESTDIR / "data" / "reference"
+
+# Keywords that are expected to change from run to run
+IGNORED_KEYWORDS = {"CREADATE", "SIRENAV", "HISTORY", "COMMENT", "CHECKSUM", "DATASUM"}
+
+def compare_fits(output, ref, rtol):
+    """Return a list of differences between two FITS files (empty if equal)."""
+    diffs = []
+    with fits.open(output) as hout, fits.open(ref) as href:
+        if len(hout) != len(href):
+            return [f"number of HDUs: {len(hout)} vs {len(href)}"]
+        for i, (eo, er) in enumerate(zip(hout, href)):
+            name = er.name or f"HDU{i}"
+            # Header keywords (numeric ones within tolerance)
+            ko = {k for k in eo.header if k not in IGNORED_KEYWORDS}
+            kr = {k for k in er.header if k not in IGNORED_KEYWORDS}
+            if ko != kr:
+                diffs.append(f"{name}: keywords only in output {sorted(ko - kr)}, "
+                             f"only in reference {sorted(kr - ko)}")
+            for k in sorted(ko & kr):
+                vo, vr = eo.header[k], er.header[k]
+                if isinstance(vr, float) and isinstance(vo, (int, float)):
+                    if not np.isclose(vo, vr, rtol=rtol, atol=0):
+                        diffs.append(f"{name}: keyword {k} = {vo!r} (reference {vr!r})")
+                elif vo != vr:
+                    diffs.append(f"{name}: keyword {k} = {vo!r} (reference {vr!r})")
+            # Table data
+            if not isinstance(er, fits.BinTableHDU):
+                continue
+            if eo.columns.names != er.columns.names:
+                diffs.append(f"{name}: columns {eo.columns.names} vs {er.columns.names}")
+                continue
+            if len(eo.data) != len(er.data):
+                diffs.append(f"{name}: {len(eo.data)} rows vs {len(er.data)}")
+                continue
+            for col in er.columns.names:
+                a = np.asarray(eo.data[col], dtype=float)
+                b = np.asarray(er.data[col], dtype=float)
+                if not np.allclose(a, b, rtol=rtol, atol=0, equal_nan=True):
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        rel = np.abs(a - b) / np.abs(b)
+                    nbad = np.count_nonzero(~np.isclose(a, b, rtol=rtol, atol=0, equal_nan=True))
+                    diffs.append(f"{name}.{col}: {nbad} values differ, "
+                                 f"max relative difference {np.nanmax(rel):.3e}")
+    return diffs
+
 def test_gennoisespec_psd():
     """
-    Test the gennoisespec function.
-
-    This function tests the gennoisespec function by performing the following steps:
-    1. Define input and output files.
-    2. Run the gennoisespec tool to create a noise spectrum 
-    3. Compare the output file with the reference file.
-    4. Remove the output file.
-
-    Parameters:
-        None
-
-    Returns:
-        None
+    1. Run gennoisespec on forNoise_50x30.fits
+       (same parameters as in the HISTORY of the reference file)
+    2. Compare the output with noise_50x30_reference.fits (within RTOL)
+    The output file is kept in data/output
     """
-    # Define input and output files
-    ns_input = f"{indir}/noise_{date_config_file}.fits"
-    ns_output = f"{outdir}/noise_spectrum.fits"
-    comm = (f" gennoisespec inFile={ns_input}"
-            f" outFile={ns_output}"
-            f" intervalMinSamples=8192"
-            f" nintervals=1000"
-            f" EnergyMethod=OPTFILT"
-            f" rmNoiseIntervals=no"
-            f" clobber=yes"
-            f" weightMS=no"
-    )
-    # run tool from shell
-    output_gennoisespec = run(comm, shell=True, capture_output=True)
-    assert output_gennoisespec.returncode == 0, f"gennoisespec failed to run"
-    assert os.path.exists(ns_output), f"gennoisespec did not produce an output file"
-    
-    # compare output file with reference file
-    ref_file = f"{reference}/noise_spectrum_reference_{date_config_file}.fits"
-    assert os.path.exists(ref_file), f"Reference noise spectrum file {ref_file} does not exist"
+    gennoisespec = shutil.which("gennoisespec")
+    assert gennoisespec, "gennoisespec not found in PATH: initiate SIRENA (. $SIRENA/bin/sirena-install.sh)"
 
-    comm = f'fdiff caldsum=yes cmpdata=no exclude="CREADATE, SIRENAV" {ns_output} {ref_file}'
-    output_fdiff = run(comm, shell=True, capture_output=True)
-    
-    # check if the comparison was successful
-    # Look for the string "End of file comparison:  0 differences were found" in the output of fdiff
-    success_message = "End of file comparison:  0 differences were found"
-    assert success_message in str(output_fdiff.stdout), f"Comparison failed: produced noise spectrum does not match reference noise spectrum"
-    
-    # remove output file
-    os.remove(ns_output)
+    ns_input = indir / "forNoise_50x30.fits"
+    ns_output = outdir / "noise_50x30.fits"
+    ref_file = reference / "noise_50x30_reference.fits"
+    assert ns_input.exists(), f"Input file {ns_input} does not exist"
+    assert ref_file.exists(), f"Reference file {ref_file} does not exist"
+
+    # Meant to be run with 'pytest -s -q' (no pytest header => print the test name)
+    print(f"{Path(__file__).name}"
+          f"\n  Input:     {ns_input.relative_to(TESTDIR)}"
+          f"\n  Output:    {ns_output.relative_to(TESTDIR)}"
+          f"\n  Reference: {ref_file.relative_to(TESTDIR)}")
+
+    comm = [gennoisespec,
+            f"inFile={ns_input}",
+            f"outFile={ns_output}",
+            "intervalMinSamples=8192",
+            "nplPF=0",
+            "nintervals=1000",
+            "scaleFactor=0",
+            "samplesUp=3",
+            "nSgms=3.5",
+            "weightMS=no",
+            "EnergyMethod=OPTFILT",
+            "Ifit=0",
+            "rmNoiseIntervals=no",
+            "clobber=yes"]
+
+    t0 = time.perf_counter()
+    result = run(comm, capture_output=True, text=True)
+    elapsed = time.perf_counter() - t0
+    print(f"  gennoisespec run time: {elapsed:.2f} s")
+
+    assert result.returncode == 0, f"gennoisespec failed:\n{result.stdout}\n{result.stderr}"
+    assert ns_output.exists(), "gennoisespec did not produce an output file"
+
+    diffs = compare_fits(ns_output, ref_file, RTOL)
+    if diffs:
+        print(f"  Comparison FAILED (rtol={RTOL:g}):\n    " + "\n    ".join(diffs))
+    else:
+        print(f"  Comparison OK: output matches reference (rtol={RTOL:g})")
+    assert not diffs, "Noise spectrum does not match reference"

@@ -223,7 +223,7 @@ struct Parameters {
 		double kappamkc);
 	
 	int findTstartNoise (int maxPulsesPerRecord, gsl_vector *der, double adaptativethreshold, int nSamplesUp,
-		int *numberPulses, gsl_vector **tstartgsl, gsl_vector **flagTruncated, gsl_vector **maxDERgsl);
+		int *numberPulses, gsl_vector **tstartgsl, gsl_vector **flagTruncated);
 	
 	int weightMatrixNoise (gsl_matrix *intervalMatrix, gsl_matrix **weight);
         
