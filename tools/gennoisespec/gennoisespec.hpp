@@ -38,7 +38,7 @@ struct Parameters {
     //Output FITS file
 	char outFile[MAXFILENAME];
 
-	//Base-2 minimum length of a pulse-free interval (samples)
+	//Length of a pulse-free interval (samples, even). A power of 2 is recommended: fastest FFT and, if weightMS=yes, the weight matrices use the whole interval
 	int intervalMinSamples;
         
     //Number of pulse lengths after the end of the pulse to start the pulse-free interval searching
@@ -135,8 +135,6 @@ struct Parameters {
     struct Parameters par;
     
 	int intervalMinBins;		// Minimum length of a pulse-free interval (bins)
-	
-	int weightMS=0;
         
 //AUXILIARY VARIABLES
 
@@ -233,9 +231,9 @@ struct Parameters {
         
         int medianKappaClipping_noiseSigma (gsl_vector *invector, double kappa, double stopCriteria, double *mean, double *sigma);
         
+        int medianMAD_noiseSigma (gsl_vector *invector, double *median, double *sigma);
+        
         int getpar_noiseSpec(struct Parameters* const par);
-
-        void MyAssert(int expr, char* msg);
         
         using namespace std;
 

@@ -6719,6 +6719,8 @@ int vector2matrix (gsl_vector *vectorin, gsl_matrix **matrixout)
  *    R = (V0-I�RL-L�dI/dt)/I
  *
  * A scaling factor of 10^5 has been applied in the quasi-resistance space (for both I2R and I2RFITTED transformations) to avoid rounding errors when working with very small numbers.
+ *
+ * If these transformations (or the 10^5 scaling) change, change also the units written by 'writeTPSreprExten' in GENNOISESPEC
  *  
  * Parameters:
  * - EnergyMethod: Quasi-resistance energy calculation method (I2R or I2RFITTED)

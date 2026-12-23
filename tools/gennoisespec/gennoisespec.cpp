@@ -32,8 +32,8 @@
   * - 8. findTstartNoise
   * - 9. weightMatrixNoise
   * - 10. medianKappaClipping_noiseSigma
+  * - 10b. medianMAD_noiseSigma
   * - 11. getpar_noiseSpec
-  * - 12. MyAssert
   * 
   *******************************************************************************/
  
@@ -50,10 +50,10 @@
   *                It is going to look for pulse-free intervals, calculate their FFT(not filtered data) and average them.
   * 		       Another feature is calculate the weight matrix of the noise (in fact, weight matrices of the noise of different lengths).
   * 
-  * The output FITS file (_noisespec) contains three columns in two extensions, NOISE and NOISEALL:
+  * The output FITS file (_noisespec) contains two extensions, NOISE and NOISEALL, with the columns:
   * 	- Frequency
   *  	- Current noise spectral density: Amount of current per unit (density) of frequency (spectral), as a function of the frequency
-  * 	- Standard error of the mean (filled out with 0's at the moment)
+  * 	- Standard error of the mean current noise spectral density (only in NOISE)
   * 
   * There is also other extension, WEIGHTMS, where the weight matrices of the noise are stored.
   * 	
@@ -94,11 +94,12 @@
   * - Called iteration function: inDataIterator
   * - Close input FITS file
   * - Generate CSD representation
-  *   - Applying medianKappaClipping_noiseSigma in order to remove the noise intervals with a high sigma (if `rmNoiseInterval`= yes)
+  *   - Applying medianMAD_noiseSigma in order to remove the noise intervals with a too high sigma, sigma > median+3*sigma_MAD (if `rmNoiseInterval`= yes)
   *   - FFT calculus (EventSamplesFFT)
-  *   - Add to mean FFT samples
-  *   - Current noise spectral density
-  *   - Extra normalization (further than the FFT normalization factor,1/n) in order to get the apropriate noise level provided by Peille (54 pA/rHz)
+  *   - Add to mean FFT samples (and their squares, for the standard error of the mean)
+  *   - Current noise spectral density and its standard error of the mean (SIGMACSD)
+  *   - Extra normalization (further than the FFT normalization factor,1/n), sqrt(2*intervalMinBins/samprate), to get the
+  *     one-sided current noise spectral density (A/sqrt(Hz)). Check: sum(CSD^2)*df (NOISE HDU, DC excluded) = noise variance
   * - Load in noiseIntervals only those intervals with a proper sigma and NumMeanSamples = cnt (in order not to change excesively the code when weightMS) 
   * - Generate WEIGHT representation
   * - Create output FITS File: GENNOISESPEC representation file (*_noisespec.fits)
@@ -131,12 +132,6 @@
          EP_EXIT_ERROR(message,status); 
      }
      pulse_length = par.intervalMinSamples;
-     
-     if ((strcmp(par.EnergyMethod,"I2RFITTED") == 0) && (par.Ifit == 0.0))
-     {
-         message = "Ifit value must be provided";
-         EP_EXIT_ERROR(message,status); 
-     }
      
      char str_stat[12];
      char str_stat1[12];
@@ -778,7 +773,7 @@
      
      // Maximum number of noise intervals in all the records eventcnt*floor(eventsz/par.intervalMinSamples)
      noiseIntervals = gsl_matrix_alloc(eventcnt*floor(eventsz/par.intervalMinSamples),intervalMinBins);
-     ph_idgsl = gsl_vector_alloc(intervalMinBins);
+     ph_idgsl = gsl_vector_alloc(noiseIntervals->size1);  // PH_ID of the record of each noise interval
      
      EventSamplesFFTMean = gsl_vector_alloc(intervalMinBins);
      gsl_vector_set_zero(EventSamplesFFTMean);
@@ -846,14 +841,14 @@
      }
      infileObject = 0;
      
-     // Applying medianKappaClipping in order to remove the noise intervals with a high sigma
+     // Applying medianMAD_noiseSigma in order to remove the noise intervals with a too high sigma
      gsl_vector *interval = gsl_vector_alloc(noiseIntervals->size2);
      double bsln, sgm;
      gsl_vector *sigmaInterval = gsl_vector_alloc(NumMeanSamples);
      int cnt = NumMeanSamples;   // After removing the noise intervals with a too high sigma, it is going to be the number of noise intervals with a proper sigma
 
-     double meanThreshold;
-     double sgmThreshold;
+     double medianThreshold;     // Median of the sigmas of the noise intervals
+     double sgmThreshold;        // Robust standard deviation (1.4826*MAD) of the sigmas of the noise intervals
      for (int i=0;i<NumMeanSamples;i++)
      {
          gsl_matrix_get_row(interval,noiseIntervals,i);
@@ -863,9 +858,9 @@
      
      if ((NumMeanSamples > 1) && (par.rmNoiseIntervals == 1))
      {
-        if (medianKappaClipping_noiseSigma (sigmaInterval, kappaMKC, stopCriteriaMKC, &meanThreshold, &sgmThreshold))
+        if (medianMAD_noiseSigma (sigmaInterval, &medianThreshold, &sgmThreshold))
         {
-            message = "Cannot run medianKappaClipping_noiseSigma looking for mean and sigma of the noise sigmas";
+            message = "Cannot run medianMAD_noiseSigma looking for median and sigma of the noise sigmas";
             EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
         }
      }
@@ -876,12 +871,15 @@
      gsl_vector_complex *vector_aux1;
      vector_aux = gsl_vector_alloc(intervalMinBins);
      vector_aux1 = gsl_vector_complex_alloc(intervalMinBins);
-     double nSgms_sigmaInterval = 1;
+     // One-sided cut: only the intervals with a too high sigma are removed (any contamination, pulses or
+     // tails not detected, glitches..., increases the sigma of an interval; a low sigma is never due to contamination).
+     // With n=3 only ~0.13% of the clean intervals are removed (Gaussian distribution of the sigmas)
+     double nSgms_sigmaInterval = 3;
      int NumMeanSamples_afterRm = 0;
      printf("\n"); // New line after ending "Reading the noise file...." (progressbar READING NOISE FILE)
      for (int i=0;i<NumMeanSamples;i++)
      {
-         if ((par.rmNoiseIntervals == 1) && (NumMeanSamples > 1) && ((gsl_vector_get(sigmaInterval,i) > meanThreshold+nSgms_sigmaInterval*sgmThreshold)||(gsl_vector_get(sigmaInterval,i) < meanThreshold-nSgms_sigmaInterval*sgmThreshold)))
+         if ((par.rmNoiseIntervals == 1) && (NumMeanSamples > 1) && (gsl_vector_get(sigmaInterval,i) > medianThreshold+nSgms_sigmaInterval*sgmThreshold))
          {
              // Interval not to be taken account
              cnt --;
@@ -889,7 +887,7 @@
              cout<<"** Removed noise record: PH_ID="<<gsl_vector_get(ph_idgsl,i)<<" **"<<endl;
              printf("\n");
              //cout<<"Sigma: "<<gsl_vector_get(sigmaInterval,i)<<endl;
-             //cout<<"Limits: "<<meanThreshold-nSgms_sigmaInterval*sgmThreshold<<" "<<meanThreshold+nSgms_sigmaInterval*sgmThreshold<<endl;
+             //cout<<"Limit: "<<medianThreshold+nSgms_sigmaInterval*sgmThreshold<<endl;
          }
          else
          {
@@ -915,8 +913,10 @@
                 gsl_vector_complex_absIFCA(vector_aux,vector_aux1);
                 
                 // Add to mean FFT samples
-                gsl_vector_mul(vector_aux,vector_aux);
-                gsl_vector_add(EventSamplesFFTMean,vector_aux);
+                gsl_vector_mul(vector_aux,vector_aux);              // P_k = |X_k|^2 of this interval
+                gsl_vector_add(EventSamplesFFTMean,vector_aux);     // sum(P_k)
+                gsl_vector_mul(vector_aux,vector_aux);              // P_k^2
+                gsl_vector_add(sigmacsdgsl,vector_aux);             // sum(P_k^2) (for SIGMACSD)
              }
          }
          // Progress bar NOISE SPECTRUM
@@ -951,6 +951,28 @@
      // Current noise spectral density
      // sqrt(sum(FFT^2)/NumMeanSamplesCSD) => sqrt(A^2) = A and sqrt(1/NumMeanSamplesCSD)=1/sqrt(Hz)
      gsl_vector_scale(EventSamplesFFTMean,(1.0/(double)NumMeanSamples_afterRm));
+     
+     // Standard error of the mean of the CSD at each frequency (SIGMACSD), from the N = NumMeanSamples_afterRm
+     // values P_k = |X_k|^2 (one per interval), whose mean <P_k> is now in EventSamplesFFTMean and sum(P_k^2) in sigmacsdgsl:
+     //   - Unbiased variance of P_k: var(P_k) = (sum(P_k^2)/N - <P_k>^2) * N/(N-1)
+     //   - Standard error of the mean of P_k: SE(<P_k>) = sqrt(var(P_k)/N)
+     //   - Propagated to CSD = sqrt(<P_k>) (first order): SE(CSD) = SE(<P_k>)/(2*sqrt(<P_k>))
+     // For Gaussian noise P_k is exponentially distributed (std = mean), so SE(CSD) ~ CSD/(2*sqrt(N)) (except DC and Nyquist).
+     // The same normalization as the CSD, sqrt(2*intervalMinBins/samprate), is applied below
+     // With N < 2 the variance cannot be estimated => SIGMACSD = 0
+     double N_csd = (double)NumMeanSamples_afterRm;
+     for (int i=0;i<(int)(sigmacsdgsl->size);i++)
+     {
+         double meanP = gsl_vector_get(EventSamplesFFTMean,i);
+         double seCSD = 0.0;
+         if ((NumMeanSamples_afterRm > 1) && (meanP > 0))
+         {
+             double varP = (gsl_vector_get(sigmacsdgsl,i)/N_csd - meanP*meanP)*N_csd/(N_csd-1.0);
+             if (varP < 0)   varP = 0.0;     // Rounding errors if all the P_k are (almost) equal
+             seCSD = sqrt(varP/N_csd)/(2.0*sqrt(meanP));
+         }
+         gsl_vector_set(sigmacsdgsl,i,seCSD);
+     }
      for (int i=0;i<(int)(EventSamplesFFTMean->size);i++)
      {
          if (gsl_vector_get(EventSamplesFFTMean,i)<0)
@@ -961,9 +983,23 @@
      }
      gsl_vector_sqrtIFCA(EventSamplesFFTMean,EventSamplesFFTMean);
 
-     // Extra normalization (further than the FFT normalization factor,1/n) in order 
-     // to get the apropriate noise level provided by Peille (54 pA/rHz)
+     // Extra normalization (further than the FFT normalization factor, 1/n, applied in FFT):
+     // with X_k = FFT(x)/n, Parseval gives var(x) = sum_k |X_k|^2 (k=0..n-1, DC excluded), and with df = samprate/n:
+     //   - Two-sided PSD (A^2/Hz): S2(f_k) = |X_k|^2 * n/samprate
+     //   - One-sided PSD (A^2/Hz): S1(f_k) = 2*S2(f_k)   (f_k > 0)
+     // After this scaling, EventSamplesFFTMean = sqrt(<|X_k|^2> * 2n/samprate) = sqrt(S1) is the ONE-SIDED current
+     // noise spectral density (A/sqrt(Hz)), written to the NOISE HDU (positive frequencies), and NOISEALL (positive and
+     // negative frequencies) gets sqrt(S2) = sqrt(S1)/sqrt(2) (see writeTPSreprExten).
+     // Quick check with a noise spectrum: sum(CSD^2)*df over the NOISE HDU (DC excluded) must be equal to the variance
+     // of the noise intervals (in A^2), and the same with the NOISEALL HDU over all its bins.
+     // HISTORY: Up to December 2026 the NOISE HDU was written with an extra factor 2 (CSD 2 times larger than the
+     // one-sided CSD, i.e., 4 times in power: sum(CSD^2)*df = 4*variance) and the NOISEALL HDU without the 1/sqrt(2)
+     // (2 times in power). That extra factor 2 gave the level of ~54 pA/rHz (10-20 kHz in forNoise_50x30.fits)
+     // that the old comment here attributed to Peille ("in order to get the apropriate noise level provided by
+     // Peille (54 pA/rHz)"); the correct one-sided level is ~27 pA/rHz. The optimal filters are not affected,
+     // because a constant factor in N(f) cancels out in their normalization (calculus_optimalFilter).
      gsl_vector_scale(EventSamplesFFTMean,sqrt(2*intervalMinBins/samprate));
+     gsl_vector_scale(sigmacsdgsl,sqrt(2*intervalMinBins/samprate));
      
      // Load in noiseIntervals only those intervals with a proper sigma and NumMeanSamples = cnt
      // (in order not to change excessively the code when weightMS)
@@ -1149,7 +1185,7 @@
      gsl_vector_free(ph_idgsl); ph_idgsl = 0;
 
      gsl_matrix_free(noiseIntervals); noiseIntervals = 0;
-     if (weightMS == 1)
+     if (par.weightMS == 1)
      {
          gsl_vector_free(weightpoints); weightpoints = 0;
          gsl_matrix_free(weightMatrixes); weightMatrixes = 0;
@@ -1284,7 +1320,6 @@
          gsl_vector_memcpy(timegsl,timegsl_block);
          gsl_matrix_get_row(ioutgsl,ioutgsl_block,i);
          gsl_vector_scale(ioutgsl,ivcal);		//IVCAL to change arbitrary units of voltage to non-arbitrary units of current (Amps)
-         gsl_vector_set(ph_idgsl,NumMeanSamples,gsl_vector_get(ph_idgsl_block,i));
 
          // Just in case the last record has been filled out with 0's => Last record discarded
          if ((gsl_vector_get(ioutgsl,ioutgsl->size-1) == 0) && (gsl_vector_get(ioutgsl,ioutgsl->size-2) == 0))		break;
@@ -1292,7 +1327,7 @@
          // Convert to the resistance space if necessary
          if (strcmp(par.EnergyMethod,"OPTFILT") != 0)
          {
-             if ((tessimOrxifusim = 1) && (hdunum == 2))
+             if ((tessimOrxifusim == 1) && (hdunum == 2))
              {
                  real_data = 1;
              }
@@ -1423,6 +1458,7 @@
              gsl_vector_memcpy(EventSamples,&temp.vector);
           
              gsl_matrix_set_row(noiseIntervals,NumMeanSamples,EventSamples);
+             gsl_vector_set(ph_idgsl,NumMeanSamples,gsl_vector_get(ph_idgsl_block,i));   // PH_ID of the record of this interval
                  
              NumMeanSamples = NumMeanSamples + 1;
          }
@@ -1634,7 +1670,7 @@
          EP_PRINT_ERROR(message,status); return(EPFAIL);
      }
      
-     if (weightMS == 1)
+     if (par.weightMS == 1)
      {
          // Create extensions: WEIGHTMS
          strcpy(extname,"WEIGHTMS");
@@ -1876,8 +1912,11 @@
   *
   * - Allocate GSL vectors
   * - Write the data to the output FITS file (only half of the FFT is written to prevent aliasing)
-  * - The NOISE HDU contains only positive frequencies (amplitudes are multiplied by 2)
-  * - The NOISEALL HDU contains both negative and positive frequencies and is the HDU used to build the optimal filters
+  * - The NOISE HDU contains only positive frequencies: one-sided current noise spectral density (A/sqrt(Hz)),
+  *   EventSamplesFFTMean as calculated in gennoisespec_main (it was multiplied by 2 until December 2026)
+  * - The NOISEALL HDU contains both negative and positive frequencies: two-sided current noise spectral density
+  *   (A/sqrt(Hz)), EventSamplesFFTMean/sqrt(2). It is the HDU used to build the optimal filters (its scale does not
+  *   affect them)
   * - The WEIGHTMS HDU
   *****************************************************************************/
  int writeTPSreprExten ()
@@ -1892,35 +1931,64 @@
      gsl_vector *freqALLgsl = gsl_vector_alloc(intervalMinBins);
      gsl_vector *csdALLgsl = gsl_vector_alloc(intervalMinBins);
      
+     // Buffers of 'obj' allocated only once (reused for every column and freed in gennoisespec_main)
+     obj.nameTable = new char [255];
+     obj.nameCol = new char [255];
+     obj.unit = new char [255];
+     
+     // Units of the CSD (and SIGMACSD) and comment units of NOISEBSL/NOISESTD according to 'EnergyMethod'.
+     // The I2R, I2RFITTED and I2RDER units follow the transformations in 'convertI2R' (libsirena/tasksSIRENA.cpp),
+     // all of them scaled by 1e5: if those formulas change, these units must be changed too
+     //   - OPTFILT:   data in A (x aducnv)                         => A/sqrt(Hz)  (NOISEBSL/NOISESTD back to adu)
+     //   - I2R:       (R/R0)*1e5, dimensionless                    => 1/sqrt(Hz)
+     //   - I2RFITTED: (R/V0)*1e5 = -1e5/(Ifit+ADC), in 1/adu       => 1/(adu*sqrt(Hz))
+     //   - I2RDER:    R*1e5 = 1e5*(V0-I*RL-L*dI/dt)/I, in Ohm      => Ohm/sqrt(Hz)
+     char csdUnit[30];
+     char keyComment[2][50];
+     if (strcmp(par.EnergyMethod,"OPTFILT") == 0)
+     {
+         strcpy(csdUnit,"A/sqrt(Hz)");
+         strcpy(keyComment[0],"Mean baseline of pulse-free intervals (adu)");
+         strcpy(keyComment[1],"Mean sigma of pulse-free intervals (adu)");
+     }
+     else
+     {
+         if (strcmp(par.EnergyMethod,"I2R") == 0)               strcpy(csdUnit,"1/sqrt(Hz)");
+         else if (strcmp(par.EnergyMethod,"I2RFITTED") == 0)    strcpy(csdUnit,"1/(adu*sqrt(Hz))");
+         else                                                   strcpy(csdUnit,"Ohm/sqrt(Hz)");     // I2RDER
+         strcpy(keyComment[0],"Mean baseline of pulse-free intervals (quasi-R)");
+         strcpy(keyComment[1],"Mean sigma of pulse-free intervals (quasi-R)");
+     }
+     
      SelectedTimeDuration=intervalMinBins/((double)samprate);
      
-     // Print only half of FFT to prevent aliasing
+     // Only half of the FFT is needed in NOISE: the input signal is real, so its FFT is symmetric (|X(-f)| = |X(f)|)
+     // EventSamplesFFTMean is already the one-sided CSD (see gennoisespec_main) => NOISE HDU without any factor
+     // (it was multiplied by 2 until December 2026) and NOISEALL HDU (two-sided CSD) divided by sqrt(2)
      for (int i=0; i< (intervalMinBins/2); i++)
      {
          gsl_vector_set(local_freqgsl,i,i/SelectedTimeDuration);
-         gsl_vector_set(local_csdgsl,i,2*gsl_vector_get(EventSamplesFFTMean,i)); // *2 if only positive frequencies
+         gsl_vector_set(local_csdgsl,i,gsl_vector_get(EventSamplesFFTMean,i));
          gsl_vector_set(sigmacsdgslnew,i,gsl_vector_get(sigmacsdgsl,i));
          gsl_vector_set(freqALLgsl,i,i/SelectedTimeDuration);
-         gsl_vector_set(csdALLgsl,i,gsl_vector_get(EventSamplesFFTMean,i));
+         gsl_vector_set(csdALLgsl,i,gsl_vector_get(EventSamplesFFTMean,i)/sqrt(2.0));
      }
      gsl_vector_set(freqALLgsl,intervalMinBins/2,(intervalMinBins/2)/SelectedTimeDuration);
-     gsl_vector_set(csdALLgsl,intervalMinBins/2,gsl_vector_get(EventSamplesFFTMean,intervalMinBins/2));
-     for (double i=1; i<(intervalMinBins/2); i++)
+     gsl_vector_set(csdALLgsl,intervalMinBins/2,gsl_vector_get(EventSamplesFFTMean,intervalMinBins/2)/sqrt(2.0));
+     for (int i=1; i<(intervalMinBins/2); i++)
      {
-         gsl_vector_set(freqALLgsl,i+intervalMinBins/2,-(i+intervalMinBins/2-i*2)/SelectedTimeDuration);
-         gsl_vector_set(csdALLgsl,i+intervalMinBins/2,gsl_vector_get(EventSamplesFFTMean,i+intervalMinBins/2));
+         // Index i+n/2 corresponds to the negative frequency -(n/2-i)/T (standard FFT ordering)
+         gsl_vector_set(freqALLgsl,i+intervalMinBins/2,-(intervalMinBins/2-i)/SelectedTimeDuration);
+         gsl_vector_set(csdALLgsl,i+intervalMinBins/2,gsl_vector_get(EventSamplesFFTMean,i+intervalMinBins/2)/sqrt(2.0));
      }
      
      obj.inObject = gnoiseObject;
-     obj.nameTable = new char [255];
      strcpy(obj.nameTable,"NOISE");
      obj.iniRow = 1;
      obj.endRow = intervalMinBins/2;
      obj.iniCol = 0;
-     obj.nameCol = new char [255];
      strcpy(obj.nameCol,"FREQ");
      obj.type = TDOUBLE;
-     obj.unit = new char [255];
      strcpy(obj.unit,"Hz");
      if (writeFitsSimple(obj, local_freqgsl))
      {
@@ -1930,24 +1998,13 @@
      gsl_vector_free(local_freqgsl); local_freqgsl = 0;
      
      obj.inObject = gnoiseObject;
-     obj.nameTable = new char [255];
      strcpy(obj.nameTable,"NOISE");
      obj.iniRow = 1;
      obj.endRow = intervalMinBins/2;
      obj.iniCol = 0;
-     obj.nameCol = new char [255];
      strcpy(obj.nameCol,"CSD");
      obj.type = TDOUBLE;
-     obj.unit = new char [255];
-     if (strcmp(par.EnergyMethod,"OPTFILT") == 0)
-     {
-         strcpy(obj.unit,"A/sqrt(Hz)");
-     }
-     else
-     {
-         strcpy(obj.unit,"adu/sqrt(Hz)");
-     }
-     //strcpy(obj.unit,"A/sqrt(Hz)");
+     strcpy(obj.unit,csdUnit);
      if (writeFitsSimple(obj, local_csdgsl))
      {	
          message = "Cannot run routine writeFitsSimple for csdgsl";
@@ -1956,23 +2013,13 @@
      gsl_vector_free(local_csdgsl); local_csdgsl = 0;
      
      obj.inObject = gnoiseObject;	
-     obj.nameTable = new char [255];
      strcpy(obj.nameTable,"NOISE");
      obj.iniRow = 1;
      obj.endRow = intervalMinBins/2;
      obj.iniCol = 0;
-     obj.nameCol = new char [255];
      strcpy(obj.nameCol,"SIGMACSD");
      obj.type = TDOUBLE;	
-     obj.unit = new char [255];
-     if (strcmp(par.EnergyMethod,"OPTFILT") == 0)
-     {
-         strcpy(obj.unit,"A/sqrt(Hz)");
-     }
-     else
-     {
-         strcpy(obj.unit,"adu/sqrt(Hz)");
-     }
+     strcpy(obj.unit,csdUnit);
      if (writeFitsSimple(obj, sigmacsdgslnew))
      {
          message = "Cannot run routine writeFitsSimple for sigmacsdgsl";
@@ -1992,7 +2039,7 @@
      {
          keyvaldouble = (sumBaseline/indexBaseline);
      }
-     if (fits_write_key(gnoiseObject,TDOUBLE,keyname,&keyvaldouble,comment,&status))
+     if (fits_write_key(gnoiseObject,TDOUBLE,keyname,&keyvaldouble,keyComment[0],&status))
      {
          message = "Cannot write keyword " + string(keyname) + " in file " + string(par.outFile);
          EP_PRINT_ERROR(message,status); return(EPFAIL);
@@ -2001,23 +2048,29 @@
      strcpy(keyname,"NOISESTD");
      double sumSigma;
      gsl_vector_Sumsubvector(sigma, 0, indexBaseline, &sumSigma);
-     keyvaldouble = (sumSigma/indexBaseline)/aducnv;
-     if (fits_write_key(gnoiseObject,TDOUBLE,keyname,&keyvaldouble,comment,&status))
+     // As NOISEBSL: OPTFILT data were converted into A (x aducnv) but tesrecons works in adu => back to adu.
+     // I2R, I2RFITTED and I2RDER data are in the quasi-resistance space (not scaled by aducnv) => no conversion
+     if (strcmp(par.EnergyMethod,"OPTFILT") == 0)
+     {
+         keyvaldouble = (sumSigma/indexBaseline)/aducnv;
+     }
+     else
+     {
+         keyvaldouble = (sumSigma/indexBaseline);
+     }
+     if (fits_write_key(gnoiseObject,TDOUBLE,keyname,&keyvaldouble,keyComment[1],&status))
      {
          message = "Cannot write keyword " + string(keyname) + " in file " + string(par.outFile);
          EP_PRINT_ERROR(message,status); return(EPFAIL);
      }
      
      obj.inObject = gnoiseObject;		
-     obj.nameTable = new char [255];
      strcpy(obj.nameTable,"NOISEALL");
      obj.iniRow = 1;
      obj.endRow = intervalMinBins;
      obj.iniCol = 0;
-     obj.nameCol = new char [255];
      strcpy(obj.nameCol,"FREQ");
      obj.type = TDOUBLE;
-     obj.unit = new char [255];
      strcpy(obj.unit,"Hz");
      if (writeFitsSimple(obj, freqALLgsl))
      {
@@ -2027,14 +2080,7 @@
      gsl_vector_free(freqALLgsl); freqALLgsl = 0;
      
      strcpy(obj.nameCol,"CSD");
-     if (strcmp(par.EnergyMethod,"OPTFILT") == 0)
-     {
-        strcpy(obj.unit,"A/sqrt(Hz)");
-     }
-     else
-     {
-         strcpy(obj.unit,"adu/sqrt(Hz)");
-     }
+     strcpy(obj.unit,csdUnit);
      if(writeFitsSimple(obj, csdALLgsl))
      {
          message = "Cannot run routine writeFitsSimple for csdALLgsl";
@@ -2042,15 +2088,13 @@
      }
      gsl_vector_free(csdALLgsl); csdALLgsl = 0;
      
-     if (weightMS == 1)
+     if (par.weightMS == 1)
      {
          obj.inObject = gnoiseObject;		
-         obj.nameTable = new char [255];
          strcpy(obj.nameTable,"WEIGHTMS");
          obj.iniRow = 1;
          obj.endRow = 1;
          obj.iniCol = 0;
-         obj.nameCol = new char [255];
          char str_length[125];
          gsl_vector *weightMatrixesrow= gsl_vector_alloc(weightMatrixes->size2);
          gsl_vector_view temp;
@@ -2061,7 +2105,6 @@
              snprintf(str_length,125,"%d",(int) gsl_vector_get(weightpoints,i));
              strcpy(obj.nameCol,(string("W")+string(str_length)).c_str());
              obj.type = TDOUBLE;
-             obj.unit = new char [255];
              strcpy(obj.unit," ");
              gsl_matrix_get_row(weightMatrixesrow,weightMatrixes,i);
              gsl_matrix *weightMatrixes_matrix = gsl_matrix_alloc(1,gsl_vector_get(weightpoints,i)*gsl_vector_get(weightpoints,i));
@@ -2069,7 +2112,7 @@
              gsl_matrix_set_row(weightMatrixes_matrix,0,&temp.vector);
              if (writeFitsComplex(obj,weightMatrixes_matrix))
              {
-                 message = "Cannot run routine writeFitsSimple for weightMatrixes_matrix";
+                 message = "Cannot run routine writeFitsComplex for weightMatrixes_matrix";
                  EP_PRINT_ERROR(message,EPFAIL); return(EPFAIL);
              }
              gsl_matrix_free(weightMatrixes_matrix); 
@@ -2406,40 +2449,36 @@
  
  /***** SECTION 10 ************************************************************
   * medianKappaClipping_noiseSigma function: This function calculates the mean and the sigma of the input vector
-  *                                          (first derivative of the record) (with noise sigmas) using a
-  *                                          Kappa-clipping method (replacing points beyond mean+-Kappa*sigma with the
-  *                                          median).
+  *                                          using a Kappa-clipping method (replacing points beyond mean+-Kappa*sigma
+  *                                          with the median). It was used with the sigmas of the noise intervals
+  *                                          (when rmNoiseIntervals=yes); it is not used at the moment because it
+  *                                          has been replaced by medianMAD_noiseSigma (see SECTION 10b).
   *
   * - Declare variables
   * - Calculate median of the input vector
-  * - Replace values out of the range (mean+-Kappa*sigma) with the median (it is trying to look for the baseline)
-  * - Repeat iteratively until no points are beyond kappa*sigma
+  * - Replace values out of the range (mean+-Kappa*sigma) with the median
+  * - Repeat iteratively until the relative change of the mean is not larger than stopCriteria
   * - Calculate mean and sigma
   *
   * Parameters:
-  * - invector: First derivative of the (filtered) record
+  * - invector: Input vector (sigmas of the noise intervals); all its elements are used
   * - kappa: Range factor around the mean
   * - stopCriteria: Maximum percentage allowed to stop the iteration (%)
-  * - mean: Mean value of the invector after clipping (no points beyond mean+-Kappa *sigma)
-  * - local_sigma: Sigma value of the invector after clipping (no points beyond mean+-Kappa *sigma)
+  * - mean: Mean value of the invector after clipping
+  * - local_sigma: Sigma value of the invector after clipping
   ******************************************************************************/
  int medianKappaClipping_noiseSigma (gsl_vector *invector, double kappa, double stopCriteria, double *mean, double *local_sigma)
  {
-     char valERROR[256];
-     
      // Declare variables
      int size = invector->size; // Size of the input vector
      double mean1, sg1;
      double mean2, sg2;
-     gsl_vector_view temp;
      // Variables to remove input vector elements higher than the maximum excursion (kappa*sg)
-     int i;							// To go through the elements of a vector
-     int cnt;						// Number of points inside the excursion (mean+-excursion)
+     int cnt;						// Number of points out of the excursion (mean+-excursion)
      // It is not necessary to check the allocation because 'invector' size must already be > 0
      gsl_vector *invectorNew = gsl_vector_alloc(size);	// Auxiliary vector
      
      double median;
-     int boxLPF = 0;
      
      gsl_vector_memcpy(invectorNew,invector);
      gsl_sort_vector(invectorNew);
@@ -2454,50 +2493,34 @@
      
      gsl_vector_memcpy(invectorNew,invector);
      
-     // Iterate until no points out of the maximum excursion (kappa*sigma)
+     // Iterate until the relative change of the mean is not larger than stopCriteria
      do
      {
-         if ((size-boxLPF-1 < 1) || (size-boxLPF-1 >(int) invectorNew->size))
-         {
-             sprintf(valERROR,"%d",__LINE__+5);
-             string str(valERROR);
-             message = "View goes out of scope the original vector in line " + str + " (" + __FILE__ + ")";  str.clear();
-             EP_PRINT_ERROR(message,EPFAIL);
-         }
-         temp = gsl_vector_subvector(invectorNew,0,size-boxLPF-1);
-         if (findMeanSigma (&temp.vector, &mean1, &sg1))
+         if (findMeanSigma (invectorNew, &mean1, &sg1))
          {
              message = "Cannot run findMeanSigma routine for kappa-sigma iteration";
+             gsl_vector_free(invectorNew); invectorNew = 0;
              EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
          }
-         i = 0;
          cnt = 0;
          
-         while (i<((int)invectorNew->size))
+         for (int i=0; i<size; i++)
          {
              if ((gsl_vector_get(invectorNew,i) >= mean1 + kappa*sg1) || (gsl_vector_get(invectorNew,i) <= mean1 - kappa*sg1))
                  // HARDPOINT!!!!!!!!!!!!!!!!!!! (kappa)
              {
-                 if ((i < 0) || (i >((int)(invectorNew)->size)-1))
-                 {
-                     sprintf(valERROR,"%d",__LINE__+5);
-                     string str(valERROR);
-                     message = "Setting with <= 0 size in line " + str + " (" + __FILE__ + ")"; str.clear();
-                     EP_PRINT_ERROR(message,EPFAIL);
-                 }
                  gsl_vector_set(invectorNew,i,median);
                  cnt++;
              }
-             i++;
          }
          
          if (cnt != 0)
              // Some points of the invector have been replaced with the median
          {
-             temp = gsl_vector_subvector(invectorNew,0,size-boxLPF-1);
-             if (findMeanSigma (&temp.vector, &mean2, &sg2))
+             if (findMeanSigma (invectorNew, &mean2, &sg2))
              {
                  message = "Cannot run findMeanSigma routine for kappa-sigma iteration after replacement with the median";
+                 gsl_vector_free(invectorNew); invectorNew = 0;
                  EP_PRINT_ERROR(message,EPFAIL);return(EPFAIL);
              }
          }
@@ -2520,6 +2543,69 @@
  /*xxxx end of SECTION 10 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
  
  
+ /***** SECTION 10b ************************************************************
+  * medianMAD_noiseSigma function: This function calculates robust estimates of the centre and the width of the
+  *                                distribution of the input vector (sigmas of the noise intervals, when
+  *                                rmNoiseIntervals=yes): the median and the standard deviation derived from the
+  *                                Median Absolute Deviation, sigma = 1.4826*MAD, where MAD = median(|x_i-median(x)|).
+  *                                The factor 1.4826 (=1/Phi^-1(3/4)) makes sigma equal to the standard deviation for
+  *                                a Gaussian distribution.
+  *
+  * Why it replaces medianKappaClipping_noiseSigma (SECTION 10):
+  * - The intervals to be removed are those contaminated by pulses or pulse tails not detected, glitches... They
+  *   all have a higher sigma than the clean intervals, and they can be a large fraction of the intervals.
+  * - The kappa-clipping (kappa=3) only removes points beyond mean+-kappa*sigma, with the mean and sigma of the
+  *   contaminated distribution. If a fraction p of intervals is contaminated with a similar sigma, they are
+  *   at sqrt((1-p)/p) standard deviations from the mean, which is lower than kappa=3 for p > 10%: no point is
+  *   clipped, the sigma estimate is inflated by the contaminated intervals and a cut at median+n*sigma keeps
+  *   all of them.
+  * - The median and the MAD are not affected by up to 50% of outliers (breakdown point 50%), and there is no
+  *   iteration (no stop criterion and no division by the mean).
+  * - Tested by injecting pulses and pulse tails into forNoise_50x30.fits (1097 intervals of 8192 samples): with
+  *   20% of contaminated intervals, kappa-clipping and a one-sided cut at 3 sigmas kept all of them (bias of the
+  *   noise spectrum of several hundred % below 100 Hz), while median/MAD with the same cut removed all of them
+  *   and no clean interval. With 5% of contaminated intervals both estimators gave similar results.
+  *
+  * - Declare variables
+  * - Calculate the median of the input vector
+  * - Calculate the absolute deviations from the median and their median (MAD)
+  * - Calculate sigma = 1.4826*MAD
+  *
+  * Parameters:
+  * - invector: Input vector (sigmas of the noise intervals); all its elements are used (size > 0)
+  * - median: Median of the invector
+  * - local_sigma: Robust standard deviation of the invector (1.4826*MAD)
+  ******************************************************************************/
+ int medianMAD_noiseSigma (gsl_vector *invector, double *median, double *local_sigma)
+ {
+     // Declare variables
+     int size = invector->size;    // Size of the input vector
+     // It is not necessary to check the allocation because 'invector' size must already be > 0
+     gsl_vector *invectorNew = gsl_vector_alloc(size);  // Auxiliary vector (sorted copy and absolute deviations)
+     
+     // Median of the input vector (gsl_stats_median_from_sorted_data requires sorted data)
+     gsl_vector_memcpy(invectorNew,invector);
+     gsl_sort_vector(invectorNew);
+     *median = gsl_stats_median_from_sorted_data(invectorNew->data,invectorNew->stride,size);
+     
+     // Absolute deviations from the median and their median (MAD)
+     for (int i=0; i<size; i++)
+     {
+         gsl_vector_set(invectorNew,i,fabs(gsl_vector_get(invector,i)-*median));
+     }
+     gsl_sort_vector(invectorNew);
+     double mad = gsl_stats_median_from_sorted_data(invectorNew->data,invectorNew->stride,size);
+     
+     // Standard deviation for a Gaussian distribution: sigma = MAD/Phi^-1(3/4) = 1.4826*MAD
+     *local_sigma = 1.4826*mad;
+     
+     gsl_vector_free(invectorNew); invectorNew = 0;
+     
+     return EPOK;
+ }
+ /*xxxx end of SECTION 10b xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
+ 
+ 
  /***** SECTION 11 ************************************************************
   * getpar_noiseSpec function: This function gets the input parameter from the command line or their default values from the gennoisespec.par file
   *
@@ -2539,12 +2625,20 @@
          message = "failed reading the input FITS file name";
          EP_EXIT_ERROR(message,EPFAIL);
      }
+     if (strlen(sbuffer) >= MAXFILENAME) {
+         message = "input FITS file name too long";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
      strcpy(local_par->inFile, sbuffer);
      free(sbuffer);
      
      status=ape_trad_query_string("outFile", &sbuffer);
      if (EXIT_SUCCESS!=status) {
          message = "failed reading the output FITS file name";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
+     if (strlen(sbuffer) >= MAXFILENAME) {
+         message = "output FITS file name too long";
          EP_EXIT_ERROR(message,EPFAIL);
      }
      strcpy(local_par->outFile, sbuffer);
@@ -2558,12 +2652,17 @@
      if ((local_par->intervalMinSamples < 2) || ((local_par->intervalMinSamples)%2 != 0))
      {
          message = "intervalMinSamples must be even and greater than 0";
-         return(EXIT_FAILURE);
+         EP_EXIT_ERROR(message,EPFAIL);
      }
      
      status=ape_trad_query_int("nplPF", &local_par->nplPF);
      if (EXIT_SUCCESS!=status) {
          message = "failed reading the nplPF parameter";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
+     // A negative value would place the start of the pulse-free interval search inside (or before) the pulse
+     if (local_par->nplPF < 0) {
+         message = "nplPF must be greater than or equal to 0";
          EP_EXIT_ERROR(message,EPFAIL);
      }
      
@@ -2572,11 +2671,18 @@
          message = "failed reading the nintervals parameter";
          EP_EXIT_ERROR(message,EPFAIL);
      }
-     if (local_par->nintervals == 0) MyAssert(local_par->nintervals > 0, (char *)("nintervals must be greater than 0"));
+     if (local_par->nintervals < 1) {
+         message = "nintervals must be greater than 0";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
      
      status=ape_trad_query_double("scaleFactor", &local_par->scaleFactor);
      if (EXIT_SUCCESS!=status) {
          message = "failed reading the scaleFactor parameter";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
+     if (local_par->scaleFactor < 0) {
+         message = "scaleFactor must be greater than or equal to 0";
          EP_EXIT_ERROR(message,EPFAIL);
      }
      
@@ -2585,32 +2691,47 @@
          message = "failed reading the samplesUp parameter";
          EP_EXIT_ERROR(message,EPFAIL);
      }
-     MyAssert(local_par->samplesUp > 0, (char *)("samplesUp must be greater than 0"));
+     if (local_par->samplesUp < 1) {
+         message = "samplesUp must be greater than 0";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
      
      status=ape_trad_query_double("nSgms", &local_par->nSgms);
      if (EXIT_SUCCESS!=status) {
          message = "failed reading the nSgms parameter";
          EP_EXIT_ERROR(message,EPFAIL);
      }
-     if (local_par->nSgms == 0) MyAssert(local_par->nSgms >= 1, (char *)("nSgms must be greater than 1"));
+     if (local_par->nSgms <= 0) {
+         message = "nSgms must be greater than 0";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
      
      status=ape_trad_query_bool("weightMS", &local_par->weightMS);
-     if (local_par->weightMS == 1)    weightMS = 1;
+     if (EXIT_SUCCESS!=status) {
+         message = "failed reading the weightMS parameter";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
      
      status=ape_trad_query_string("EnergyMethod", &sbuffer);
      if (EXIT_SUCCESS!=status) {
          message = "failed reading the EnergyMethod parameter";
          EP_EXIT_ERROR(message,EPFAIL);
      }
+     // Validate before copying: EnergyMethod is a fixed-size buffer, so an invalid (longer) value could overflow it
+     if ((strcmp(sbuffer,"OPTFILT") != 0) && (strcmp(sbuffer,"I2R") != 0) && (strcmp(sbuffer,"I2RFITTED") != 0) && (strcmp(sbuffer,"I2RDER") != 0)) {
+         message = "EnergyMethod must be OPTFILT, I2R, I2RFITTED or I2RDER";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
      strcpy(local_par->EnergyMethod, sbuffer);
      free(sbuffer);
-     
-     MyAssert((strcmp(local_par->EnergyMethod,"OPTFILT") == 0) || (strcmp(local_par->EnergyMethod,"I2R") == 0) ||	(strcmp(local_par->EnergyMethod,"I2RFITTED") == 0) || (strcmp(local_par->EnergyMethod,"I2RDER") == 0),
-              (char *)("EnergyMethod must be OPTFILT, I2R, I2RFITTED, I2RDER or PCA"));
      
      status=ape_trad_query_double("Ifit", &local_par->Ifit);
      if (EXIT_SUCCESS!=status) {
          message = "failed reading the Ifit parameter";
+         EP_EXIT_ERROR(message,EPFAIL);
+     }
+     if ((strcmp(local_par->EnergyMethod,"I2RFITTED") == 0) && (local_par->Ifit == 0.0)) {
+         message = "Ifit value must be provided";
          EP_EXIT_ERROR(message,EPFAIL);
      }
      
@@ -2626,30 +2747,6 @@
          EP_EXIT_ERROR(message,EPFAIL);
      }
      
-     if (EXIT_SUCCESS!=status) 
-     {
-         message = "Failed reading some SIRENA parameter";
-         EP_EXIT_ERROR(message,EPFAIL);
-     }
-     
      return(status);
  }
  /*xxxx end of SECTION 11 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
- 
- 
- /***** SECTION 12 ************************************************************
-  * MyAssert function: This function displays an error message if the condition in 'expr' is true
-  *
-  * Parameters:
-  * - expr: Condition to be true in order to display the error message
-  * - msg: Message to be displayed
-  ******************************************************************************/
- void MyAssert(int expr, char* msg)
- {
-     if (expr == 0)
-     {
-         printf("%s %s %s"," Assertion failure: ",msg,"\n");
-         abort();
-     }
- }
- /*xxxx end of SECTION 12 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx*/
